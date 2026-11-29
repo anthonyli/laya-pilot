@@ -176,4 +176,21 @@ test('reports default to APIs and can reveal static resources from new and older
     assert.equal(await page.locator('.click-requests tbody tr:visible').count(), 6);
     await toggle.uncheck();
     assert.equal(await page.locator('.static-resource:visible').count(), 0);
+
+    const apiOnly = path.join(dir, 'api-only.html');
+    await writeRecordingReport(apiOnly, {
+        cases: [
+            {
+                id: 'REC-001',
+                title: '查询',
+                steps: '1. 查询',
+                clickSteps: [{ index: 1, requests: [requests[0]] }],
+            },
+        ],
+    });
+    await page.goto(new URL('file://' + apiOnly).href);
+    assert.equal(await toggle.isVisible(), true);
+    assert.equal(await toggle.isDisabled(), true);
+    assert.equal(await page.getByText('本报告的点击步骤未记录静态资源请求').isVisible(), true);
+    assert.equal(await page.locator('.click-requests tbody tr:visible').count(), 1);
 });

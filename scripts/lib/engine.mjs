@@ -976,7 +976,38 @@ export class Engine {
         }
         throw new Halt('页面复位未完成', '存在未关闭弹窗，无法唯一确定取消/关闭按钮');
     }
-    async resetCase(url, { force = false } = {}) {
+    async prepareRecordedTab(desired, entry) {
+        const current = new URL(this.page.url());
+        if (!this.config.origins.includes(desired.origin))
+            throw new Halt('目标地址超出测试范围', '步骤网址必须属于本次测试站点');
+        if (current.origin !== desired.origin || current.pathname !== desired.pathname) return;
+        await this.closeOverlay();
+        let tab;
+        if (entry.tab && (current.href === entry.from || current.href === desired.href)) {
+            tab = this.page
+                .getByRole('tab', { name: entry.tab, exact: true })
+                .filter({ visible: true });
+        } else if (current.href !== desired.href) {
+            const names = (await observe(this.page)).controls.filter(
+                (c) => c.role === 'tab' && c.href && new URL(c.href, current).href === desired.href,
+            );
+            if (names.length === 1)
+                tab = this.page
+                    .getByRole('tab', { name: names[0].name, exact: true })
+                    .filter({ visible: true });
+        }
+        if (!tab || (await tab.count()) !== 1 || !(await tab.isEnabled())) return;
+        if ((await tab.getAttribute('aria-selected')) !== 'true') {
+            await tab.click({ timeout: this.config.assertTimeout ?? 4000 });
+            if (this.page.url() !== desired.href)
+                await this.page
+                    .waitForURL((url) => url.href === desired.href, {
+                        timeout: this.config.assertTimeout ?? 4000,
+                    })
+                    .catch(() => {});
+        }
+    }
+    async resetCase(url, { force = false, recordedEntry } = {}) {
         this.phase = 'setup';
         const desired = new URL(url, this.config.url),
             current = new URL(this.page.url());
@@ -985,21 +1016,39 @@ export class Engine {
             desired.pathname === current.pathname &&
             !desired.search &&
             !desired.hash;
-        const changed =
-            sameModule && !this.config.reloadEachCase && !force
+        if (recordedEntry && !this.config.reloadEachCase && !force)
+            await this.prepareRecordedTab(desired, recordedEntry);
+        let changed =
+            !recordedEntry && sameModule && !this.config.reloadEachCase && !force
                 ? (await this.ready(), false)
-                : await this.navigate(url, { force: !!this.config.reloadEachCase || force });
-        const key = new URL(url, this.config.url).href;
+                : await this.navigate(url, {
+                      force: !!this.config.reloadEachCase || force,
+                      minimum: recordedEntry ? 0 : undefined,
+                  });
+        if (recordedEntry?.tab) {
+            const selected = this.page
+                .getByRole('tab', { name: recordedEntry.tab, exact: true, selected: true })
+                .filter({ visible: true });
+            if (!changed && (await selected.count()) !== 1) {
+                changed = await this.navigate(url, { force: true });
+            }
+            await selected.waitFor({
+                state: 'visible',
+                timeout: this.config.assertTimeout ?? 4000,
+            });
+        }
+        const key = desired.href;
         if (!this.baselines.has(key)) {
             const snap = await observe(this.page);
             this.baselines.set(
                 key,
                 snap.controls.filter((c) => c.role === 'tab' && c.selected).map((c) => c.name),
             );
-            return;
+            if (changed) this.dirtyAreas.clear();
+            if (!recordedEntry || !this.dirtyAreas.size) return;
         }
         if (!changed) {
-            await this.closeOverlay();
+            if (!recordedEntry) await this.closeOverlay();
             for (const area of this.dirtyAreas.values()) {
                 for (const name of area) await this.showArea(name);
                 const snap = await observe(this.page),
@@ -2031,6 +2080,29 @@ export class Engine {
                 throw new Halt('用例内容缺失', '需要明确的操作步骤和预期结果');
             healthExpected = expected.filter((text) => healthAssertions.has(text));
             if (healthExpected.length) this.diagnostics?.begin(c.id, startup);
+            const legacyEntry =
+                /^REC-\d+$/.test(c.id) &&
+                !data.recordedScene &&
+                c.url &&
+                steps[0] === `打开网址 ${c.url}`;
+            const recordedEntry =
+                data.recordedEntry?.url === c.url && c.url
+                    ? data.recordedEntry
+                    : legacyEntry
+                      ? { url: c.url }
+                      : null;
+            const firstAction = steps[legacyEntry ? 1 : 0];
+            if (
+                recordedEntry &&
+                this.config.allowWrite &&
+                firstAction &&
+                describe(firstAction).verb === 'createdRowIcon' &&
+                !this.previousCreatedRecord?.key
+            )
+                throw new Halt(
+                    '依赖前序新增',
+                    '本轮没有已验证的新增记录，无法执行依赖该记录的操作。',
+                );
             touchedPage = true;
             const canEnterDirectly =
                 businessEntry &&
@@ -2042,18 +2114,22 @@ export class Engine {
                     : null;
             if (!continueRecording && !resetUrl)
                 await this.resetCase(c.url || this.config.url, {
-                    force: healthExpected.length > 0,
+                    force: !recordedEntry && healthExpected.length > 0,
+                    recordedEntry,
                 });
             await awaitReplayLogin(this.page);
             this.phase = 'precondition';
-            const titleAreas = resetUrl
-                ? []
-                : scopeNames(
-                      c.title +
-                          '\n' +
-                          steps.filter((s) => /^切换/.test(s) && s.includes('/')).join('\n'),
-                      (await observe(this.page)).controls,
-                  );
+            const explicitTab = firstAction?.match(/^切换到「(.+)」区域$/)?.[1];
+            const titleAreas =
+                resetUrl ||
+                (recordedEntry && explicitTab && c.title === explicitTab + ' · 打开模块')
+                    ? []
+                    : scopeNames(
+                          c.title +
+                              '\n' +
+                              steps.filter((s) => /^切换/.test(s) && s.includes('/')).join('\n'),
+                          (await observe(this.page)).controls,
+                      );
             if (titleAreas.length === 1) await this.showArea(titleAreas[0]);
             result.precondition_checks = [];
             for (const p of preconditions) {
@@ -2120,6 +2196,14 @@ export class Engine {
                             replaced = businessEntry.prefix.length;
                             text = `直达录制业务入口 ${businessEntry.url}`;
                             console.log('  ' + text);
+                        } else if (legacyEntry && index === 0 && this.page.url() === c.url) {
+                            this.events.push({
+                                phase: 'step',
+                                action: 'already-on-page',
+                                text,
+                                url: c.url,
+                                note: '已就绪，复用当前页面。',
+                            });
                         } else if (text === missingClick) {
                             await this.review.mark(this.page, this.ui, index + 1, baseline);
                             status = '未验证';

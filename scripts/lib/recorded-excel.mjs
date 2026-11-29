@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { parse } from 'acorn';
 import { cmd, resolveSkillSettings, skillRoot } from '../common.mjs';
-import { recordedScenarios } from './recording-cases.mjs';
+import { lines } from './language.mjs';
+import { recordedFormTitle, recordedScenarios } from './recording-cases.mjs';
 import { HEALTH_EXPECTATIONS } from './diagnostics.mjs';
 
 const actionNames = { click: '点击', check: '勾选', uncheck: '取消勾选', hover: '悬停在' };
@@ -332,6 +333,8 @@ export async function exportRecording(file, output, python) {
             );
             return scenes;
         }
+        for (const item of generated.cases)
+            item.title = recordedFormTitle(item.title, lines(item.steps));
         await writeRecordedCases(
             generated.cases,
             output,

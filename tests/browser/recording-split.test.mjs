@@ -76,7 +76,7 @@ test(
         const edit = generated.cases.find((entry) => /编辑/.test(entry.title));
         const remove = generated.cases.find((entry) => /删除/.test(entry.title));
         const orderSearch = generated.cases.find(
-            (entry) => /\/orders\b/.test(entry.steps) && /查询$/.test(entry.title),
+            (entry) => /\/orders\b/.test(entry.url) && /查询$/.test(entry.title),
         );
         assert.ok(
             create && edit && remove && orderSearch,

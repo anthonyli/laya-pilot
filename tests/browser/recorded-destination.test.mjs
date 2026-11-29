@@ -208,3 +208,74 @@ test('verified deep links skip entry clicks and an app requiring menu state repl
         }
     }
 });
+
+test('split recording reuses its live route and switches tabs without a document request', async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const out = await fs.mkdtemp(path.join(os.tmpdir(), 'falcon-entry-'));
+    t.after(() => fs.rm(out, { recursive: true, force: true }));
+    const base = 'http://metrics.test/index/realtime';
+    const edit = base + '?currentTab=2';
+    let documents = 0;
+    await page.route('http://metrics.test/**', (route) => {
+        documents += Number(route.request().resourceType() === 'document');
+        return route.fulfill({
+            contentType: 'text/html',
+            body: `<button role="tab" aria-selected="false"
+          onclick="history.pushState({}, '', '?currentTab=2');this.setAttribute('aria-selected','true')">Edit Area</button>
+          <button>Add</button><script>if(location.search) document.querySelector('[role=tab]').setAttribute('aria-selected','true')</script>`,
+        });
+    });
+    const engine = new Engine(page, null, {
+        url: base,
+        origins: [new URL(base).origin],
+        out,
+        data: {},
+        allowWrite: true,
+        delay: 0,
+        maxSteps: 5,
+        assertTimeout: 500,
+        pageTimeout: 3000,
+    });
+    await page.goto(base);
+    const legacy = {
+        id: 'REC-001',
+        title: 'Edit Area · 打开模块',
+        url: base,
+        data: '',
+        steps: `打开网址 ${base}\n切换到「Edit Area」区域`,
+        expected: '「Edit Area」标签页已选中',
+    };
+    const first = await engine.runCase(legacy);
+    assert.equal(first.status, '通过', first.reason);
+    assert.equal(page.url(), edit);
+    assert.equal(documents, 1);
+    const current = {
+        id: 'REC-002',
+        title: '指标',
+        url: edit,
+        data: JSON.stringify({ recordedEntry: { url: edit, from: base, tab: 'Edit Area' } }),
+        steps: '点击「Add」按钮',
+        expected: '页面显示「Add」按钮',
+    };
+    for (const url of [edit, base]) {
+        await page.goto(url);
+        const before = documents;
+        const result = await engine.runCase(current);
+        assert.equal(result.status, '通过', result.reason);
+        assert.equal(page.url(), edit);
+        assert.equal(documents, before);
+    }
+    await page.goto('http://metrics.test/other');
+    const before = documents;
+    assert.equal((await engine.runCase(current)).status, '通过');
+    assert.equal(documents, before + 1);
+    const missing = await engine.runCase({
+        ...legacy,
+        url: base,
+        steps: `打开网址 ${base}\n点击本轮刚新增记录的「online」操作图标`,
+    });
+    assert.equal(missing.category, '依赖前序新增');
+    assert.equal(documents, before + 1);
+});

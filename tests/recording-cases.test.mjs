@@ -313,8 +313,8 @@ test('split recordings export a business entry and keep a missing outcome out of
     }).cases;
     assert.equal(created.url, url);
     assert.match(created.preconditions, /写入授权/);
+    assert.deepEqual(JSON.parse(created.data).recordedEntry, { url });
     assert.deepEqual(lines(created.steps), [
-        `打开网址 ${url}`,
         '点击「Add」按钮',
         '在弹窗中点击「Save」按钮并验证新增记录',
     ]);
@@ -334,9 +334,15 @@ test('split recordings export a business entry and keep a missing outcome out of
         ].join('\n'),
         clickSteps: [{ index: 3, step: '点击「Add」按钮', requests: [] }],
     };
-    const oldSave = { ...legacy, steps: created.steps.replace('并验证新增记录', '') };
+    const oldSave = {
+        ...legacy,
+        data: JSON.stringify({ 录制诊断: reason }),
+        steps: [`打开网址 ${url}`, ...lines(created.steps.replace('并验证新增记录', ''))].join(
+            '\n',
+        ),
+    };
     const migrated = restoreRecordedCase(oldSave, url);
-    assert.equal(migrated.steps, created.steps);
+    assert.deepEqual(lines(migrated.steps), [`打开网址 ${url}`, ...lines(created.steps)]);
     assert.match(migrated.expected, /保存后列表新增/);
     assert.match(migrated.preconditions, /写入授权/);
     const restored = restoreRecordedCase(legacy, new URL(url).origin);
@@ -354,4 +360,49 @@ test('split recordings export a business entry and keep a missing outcome out of
     );
     assert.equal(restoreRecordedCase(legacy, 'https://different.example').url, '');
     assert.equal(restoreRecordedCase({ ...legacy, data: '' }, url).steps, legacy.steps);
+});
+
+test('split export saves the observed tab route and attaches click evidence to the first real action', () => {
+    const before = state([]);
+    const after = { ...before, url: url + '?currentTab=2', selectedTabs: ['Edit Area'] };
+    const change = { ...click('Edit Area', before, after, { role: 'tab' }), clickRequests: [] };
+    const result = splitCases({
+        url,
+        actions: [change, click('Add', after, after), click('Save', after, after)],
+    });
+    const [navigation, create] = result.cases;
+    assert.deepEqual(lines(navigation.steps), ['切换到「Edit Area」区域']);
+    assert.equal(navigation.clickSteps[0].index, 1);
+    assert.deepEqual(JSON.parse(create.data).recordedEntry, {
+        url: after.url,
+        from: url,
+        tab: 'Edit Area',
+    });
+    assert.equal(lines(create.steps)[0], '点击「Add」按钮');
+});
+
+test('names the online form for its opening action in new and existing recordings', () => {
+    const list = state([]);
+    const dialog = state([], ['Release']);
+    list.headings = dialog.headings = [];
+    const button = click('online', list, dialog);
+    button.target.locator = 'createdRowIcon';
+    const actions = [
+        button,
+        event('fill', 'Release Description', dialog, dialog, {
+            role: 'textbox',
+            scope: '弹窗',
+            value: '1',
+        }),
+        click('OK', dialog, list, { scope: '弹窗' }),
+    ];
+    const [item] = splitCases({ url, actions }).cases;
+    assert.equal(item.title, '上线表单');
+    const old = { ...item, title: 'OK · 录制流程', steps: `打开网址 ${url}\n${item.steps}` };
+    assert.deepEqual(restoreRecordedCase(old, url), { ...old, title: '上线表单' });
+    for (const title of ['指标审批', '发布检查 · 录制流程']) {
+        assert.equal(restoreRecordedCase({ ...old, title }, url).title, title);
+    }
+    const justOK = { ...old, steps: '在弹窗中点击「OK」按钮' };
+    assert.equal(restoreRecordedCase(justOK, url).title, justOK.title);
 });

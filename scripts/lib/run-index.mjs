@@ -392,8 +392,12 @@ function duration(ms) {
     return Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
 }
 
-const requestFilter =
-    '<label class="resource-filter"><input type="checkbox" id="show-static-resources"> 显示静态资源（JS、CSS、图片等）</label>';
+const staticRequestRow = '<tr class="static-resource">';
+
+function requestFilter(caseMarkup) {
+    const empty = !caseMarkup.includes(staticRequestRow);
+    return `<label class="resource-filter"><input type="checkbox" id="show-static-resources"${empty ? ' disabled' : ''}> 显示静态资源（JS、CSS、图片等）</label>${empty ? ' <small>本报告的点击步骤未记录静态资源请求</small>' : ''}`;
+}
 
 function staticRequest(row) {
     if (!row) return false;
@@ -468,7 +472,7 @@ function clickRequestTable(recorded, replayed, recordingOnly = false) {
             .map(
                 (pair) =>
                     (staticRequest(pair.replayed || pair.recorded)
-                        ? '<tr class="static-resource"><td>'
+                        ? staticRequestRow + '<td>'
                         : '<tr><td>') +
                     (pair.click
                         ? '<small>点击 ' +
@@ -511,13 +515,14 @@ export async function writeRecordingReport(file, generated) {
             '</ul></section>'
         );
     });
+    const caseMarkup = cases.join('');
     await fs.writeFile(
         file,
         '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Falcon · 录制步骤</title><style>' +
             reportStyles +
             '</style><main><h1>录制步骤</h1>' +
-            requestFilter +
-            cases.join('') +
+            requestFilter(caseMarkup) +
+            caseMarkup +
             (generated.formCandidates?.length
                 ? '<section><h2>表单校验候选</h2><table><thead><tr><th>页面 / 表单</th><th>字段</th><th>场景</th><th>测试输入</th><th>待确认的预期</th></tr></thead><tbody>' +
                   generated.formCandidates
@@ -586,6 +591,7 @@ export function renderIndex(view, assessment, files, hasTrace = false) {
     const cases = [...view.cases].sort(
         (a, b) => ORDER[outcome(a.status)] - ORDER[outcome(b.status)],
     );
+    const caseMarkup = cases.map(caseHtml).join('\n');
     const { verdict, signals } = assessment;
     const stat = (label, value, kind) =>
         `<div class="stat ${value ? kind : ''}"><b>${value}</b><span>${label}</span></div>`;
@@ -609,8 +615,8 @@ export function renderIndex(view, assessment, files, hasTrace = false) {
 ${view.error?.screenshot && !view.cases.some((c) => c.screenshot === view.error.screenshot) ? `<section class="run-evidence final"><h3>运行失败时的页面</h3>${screenshotButton(view.error.screenshot, '运行失败时的页面')}</section>` : ''}
 ${view.externalReport ? `<p>Playwright 原始报告：<a href="${href(view.externalReport)}">${escape(view.externalReport)}</a></p>` : ''}
 <h2 class="section-title">用例</h2>
-${requestFilter}
-${cases.map(caseHtml).join('\n') || '<p>没有用例结果。</p>'}
+${requestFilter(caseMarkup)}
+${caseMarkup || '<p>没有用例结果。</p>'}
 <h2 class="section-title">本目录文件</h2><div class="resources"><ul class="file-list">${links}</ul>
 ${hasTrace || view.cases.some((c) => c.trace) ? `<p><small>执行轨迹记录了每次点击、页面变化和接口请求：<code>npx playwright show-trace 文件路径</code>，或把文件拖到 https://trace.playwright.dev 打开（只在本机浏览器中解析）。通过的用例不保留轨迹。</small></p>` : ''}
 </div></main>

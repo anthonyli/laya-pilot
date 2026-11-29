@@ -1,6 +1,6 @@
 import { describe, isAreaSwitch, lines, recordedReviewPrefix } from './language.mjs';
 import { HEALTH_EXPECTATIONS } from './diagnostics.mjs';
-import { createExpectation } from './recorded-create.mjs';
+import { createExpectation, saveConfirmationButton } from './recorded-create.mjs';
 import { editorStep } from './recorded-editor.mjs';
 
 const pendingExpectation = '业务结果待补充（录制时未设置预期）';
@@ -490,6 +490,35 @@ function recordedButtonName(step) {
     );
 }
 
+// A confirmation belongs to the form opened by the preceding business action.
+export function recordedFormTitle(title, steps) {
+    if (title !== titles.custom && !title?.endsWith(' · ' + titles.custom)) return title;
+    const actions = steps.filter(
+        (step) => !step.startsWith('打开网址 ') && !step.startsWith('检查步骤预期：'),
+    );
+    const confirm = recordedButtonName(actions.at(-1) || '');
+    if (
+        !confirm ||
+        !saveConfirmationButton.test(confirm) ||
+        !actions.at(-1).startsWith('在弹窗中') ||
+        (title !== titles.custom && title !== confirm + ' · ' + titles.custom)
+    )
+        return title;
+    const [open, ...fields] = actions.slice(0, -1).map((step) => describe(step));
+    if (
+        !open ||
+        !['click', 'createdRowIcon'].includes(open.verb) ||
+        open.scope ||
+        !workbookText(open.target) ||
+        !fields.length ||
+        !fields.every((field) => field.scope === 'dialog') ||
+        !fields.some((field) => ['fill', 'select', 'check', 'uncheck'].includes(field.verb))
+    )
+        return title;
+    const action = /^online$/i.test(open.target) ? '上线' : open.target;
+    return action + '表单';
+}
+
 function sceneTrigger(step) {
     if (
         step.startsWith('展开导航图标「') ||
@@ -582,7 +611,8 @@ export function restoreRecordedCase(c, site) {
         !c.url && firstUrl && URL.canParse(site)
             ? recordedEntryUrl(firstUrl, new URL(site).origin)
             : null;
-    const result = url ? { ...c, url } : c;
+    const title = recordedFormTitle(c.title, steps);
+    const result = title !== c.title || url ? { ...c, title, ...(url && { url }) } : c;
     let data;
     try {
         data = JSON.parse(c.data || '{}');
@@ -650,14 +680,17 @@ export function canReuseSplitRecordingPage(
         current.id !== `REC-${String(Number(previous.id.slice(4)) + 1).padStart(3, '0')}`
     )
         return false;
-    const steps = lines(current.steps);
-    if (
-        steps[0] !== `打开网址 ${liveUrl}` ||
-        steps.length < 2 ||
-        recordedEntryUrl(liveUrl, new URL(site).origin) !== liveUrl
-    )
-        return false;
-    if (describe(steps[1]).verb === 'createdRowIcon')
+    const actions = (item) => {
+        const steps = lines(item.steps);
+        if (steps[0] === `打开网址 ${item.url}`) return steps.slice(1);
+        try {
+            if (JSON.parse(item.data || '{}').recordedEntry?.url === item.url) return steps;
+        } catch {}
+        return [];
+    };
+    const steps = actions(current);
+    if (!steps.length || recordedEntryUrl(liveUrl, new URL(site).origin) !== liveUrl) return false;
+    if (describe(steps[0]).verb === 'createdRowIcon')
         return Boolean(
             createdRecord?.key &&
             createdRecord.url === liveUrl &&
@@ -665,10 +698,10 @@ export function canReuseSplitRecordingPage(
                 (check) => check.kind === 'recorded-create' && check.status === '通过',
             ),
         );
-    const priorSteps = lines(previous.steps);
+    const priorSteps = actions(previous);
     return (
         previous.url !== liveUrl &&
-        priorSteps[0] === `打开网址 ${previous.url}` &&
+        priorSteps.length > 0 &&
         !!navigationSteps(priorSteps) &&
         sceneTrigger(priorSteps.at(-1)) === 'navigate' &&
         previous.actions.at(-1)?.url === liveUrl &&
@@ -1147,7 +1180,10 @@ export function recordedScenarios(
         }
         return {
             id,
-            title: sceneNames[scene.kind],
+            title: recordedFormTitle(
+                sceneNames[scene.kind],
+                entries.map((entry) => entry.step),
+            ),
             ...(clickSteps.length && { clickSteps }),
             preconditions: write ? writePrecondition : '',
             data: JSON.stringify({ ...parameters, recordedScene: scene }),
@@ -1268,7 +1304,8 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
     const cases = [];
     const skipped = [...(recording.skipped ?? [])];
     const lineage = new Map();
-    let entry = [`打开网址 ${initial}`];
+    let entry = recordedEntryUrl(initial, origin) ? [] : [`打开网址 ${initial}`];
+    let entryTab;
     let entryClickSteps = [];
     let entryUrl = initial;
     let segment = [];
@@ -1313,6 +1350,8 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
                   录制动作总数: actions.length,
               }
             : {};
+        const address = recordedEntryUrl(entryUrl, origin);
+        if (address) data.recordedEntry = { url: address, ...entryTab };
         // Without a page heading, name the case after its last named control, so split cases
         // read as "Realtime Indicator · 打开模块" rather than several identical "打开模块".
         const named =
@@ -1335,8 +1374,8 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
             expected.push('录制设置的步骤预期全部满足');
         const result = {
             id,
-            title,
-            url: recordedEntryUrl(entry[0]?.match(/^打开网址 (.+)$/)?.[1], origin) || '',
+            title: recordedFormTitle(title, actionLines),
+            url: address || '',
             preconditions:
                 !blocking && (mutationKinds.has(kind) || actions.some(possibleWrite))
                     ? writePrecondition
@@ -1382,7 +1421,7 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
         const id = nextId();
         const { header, oldValue, newValue } = evidence;
         const recorded = { kind, flow, ...evidence };
-        const key = (value) => JSON.stringify([entry, header, value]);
+        const key = (value) => JSON.stringify([entryUrl, entry, header, value]);
         const resultValue = newValue
             ? fixtureName(newValue, id, kind === 'edit' ? '-edited' : '')
             : '';
@@ -1432,7 +1471,8 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
         if (action.kind === 'goto' && url) {
             if (url === entryUrl && !segment.length) continue;
             if (segment.length) add(intent?.kind ?? 'custom', segment, null, []);
-            entry = [`打开网址 ${url}`];
+            entry = recordedEntryUrl(url, origin) ? [] : [`打开网址 ${url}`];
+            entryTab = undefined;
             entryClickSteps = [];
             entryUrl = url;
             lastQuery = undefined;
@@ -1536,8 +1576,14 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
                 checks.push(`网址包含「${new URL(destination).pathname}」`);
             if (!changed && !tab && !checks.length) continue;
             const replayable = add('navigate', segment, steps, checks);
+            if (changed) {
+                const from = recordedEntryUrl(action.before?.url, origin);
+                entryTab = tab && from ? { tab: name, from } : undefined;
+            }
             entry = changed
-                ? [`打开网址 ${destination}`]
+                ? recordedEntryUrl(destination, origin)
+                    ? []
+                    : [`打开网址 ${destination}`]
                 : replayable
                   ? [...entry, ...steps]
                   : entry;
