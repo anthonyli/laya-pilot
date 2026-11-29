@@ -1,3 +1,4 @@
+import { installClickTasks, trackClickRequests } from './click-requests.mjs';
 import {
     attachReplayLogin,
     navigateReplayPage,
@@ -494,6 +495,7 @@ export class Workflow {
                 const started = performance.now();
                 state.attempt = attempt;
                 const entry = { step: label, attempt, status: '通过', reason: '', evidence: '' };
+                this.clickStep = entry;
                 try {
                     let result;
                     if (state.write) {
@@ -531,6 +533,7 @@ export class Workflow {
                 }
             }
         } finally {
+            this.clickStep = null;
             this.attemptState = null;
         }
     }
@@ -1838,6 +1841,10 @@ export async function runWorkflow(config, mode, readSecret, root) {
                 paused: () => config.replayLoginActive,
             });
             diagnostics.begin('startup');
+            const clickTracker = await trackClickRequests(page, installClickTasks, () => {
+                if (!workflow?.clickStep || config.replayLoginActive) return;
+                return (workflow.clickStep.replayRequests ??= []);
+            });
             await navigateReplayPage(page, url.href);
             await waitForReady(page, {
                 timeout: config.pageTimeout,
@@ -1876,6 +1883,7 @@ export async function runWorkflow(config, mode, readSecret, root) {
             const results =
                 mode === 'generate' ? await workflow.generate() : await workflow.replay(input);
             config.signal.throwIfAborted();
+            await clickTracker.flush();
             await stopTrace();
             if (mode === 'generate') {
                 const file = {

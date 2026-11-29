@@ -74,8 +74,36 @@ def read_excel(filename):
 
 
 def _read_sheets(wb, cases, warnings, merges):
+    click_steps = {}
     recorded_pages = []
     for sheet in wb:
+        if sheet.title == '点击接口' and next(sheet.values, ())[:8] == (
+            '用例编号',
+            '步骤序号',
+            '录制步骤',
+            '方法',
+            '接口',
+            '状态码',
+            '响应时间（毫秒）',
+            '结果',
+        ):
+            for cid, index, step, method, endpoint, status, ms, outcome, *types in sheet.values:
+                if not isinstance(index, int) or not isinstance(step, str):
+                    continue
+                steps = click_steps.setdefault(str(cid), {})
+                entry = steps.setdefault(index, dict(index=index, step=step, requests=[]))
+                if method and endpoint:
+                    entry['requests'].append(
+                        dict(
+                            method=method,
+                            endpoint=endpoint,
+                            status=status,
+                            durationMs=ms,
+                            outcome=outcome,
+                            **dict(zip(('resourceType', 'mimeType'), types)),
+                        )
+                    )
+            continue
         if sheet.title == '表单校验候选' and next(sheet.values, ())[:3] == ('页面', '表单', '字段'):
             # Review notes for the tester. They are not executable cases.
             continue
@@ -181,6 +209,8 @@ def _read_sheets(wb, cases, warnings, merges):
             warnings.append(f'{sheet.title}:前15行找不到步骤与预期结果表头，未读取')
     for case in cases:
         case.pop('_supplied_identity', None)
+        if case['sheet'] == '测试用例' and case['id'] in click_steps:
+            case['clickSteps'] = list(click_steps[case['id']].values())
     return {'cases': cases, 'warnings': warnings, 'recordedPages': recorded_pages}
 
 

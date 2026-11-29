@@ -1,3 +1,4 @@
+import { installClickTasks, trackClickRequests } from './lib/click-requests.mjs';
 import { loadUiAdapter, validateUiAdapterSelectors } from './lib/ui-adapters.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -539,6 +540,13 @@ async function main() {
             paused: () => config.replayLoginActive,
         }),
     );
+    // Click attribution enables the page debugger with async stacks, which slows the page under
+    // test. Pay that cost only when the workbook carries a recorded baseline to compare against.
+    if (selected.some((c) => c.clickSteps?.length))
+        engine.clickTracker = await trackClickRequests(page, installClickTasks, () => {
+            if (!engine.clickStep?.recordedRequests || config.replayLoginActive) return;
+            return (engine.clickStep.replayRequests ??= []);
+        });
     // Observe the startup page like a case does, so the first case can reuse it without a reload.
     engine.diagnostics.begin('startup');
     await engine.navigate(config.url);

@@ -49,6 +49,45 @@ for case in cases:
         row += 1
     if row - first > 1:
         sheet.merge_cells(start_row=first, end_row=row - 1, start_column=2, end_column=2)
+if any(case.get('clickSteps') for case in cases):
+    network = book.create_sheet('点击接口')
+    network.append(
+        [
+            '用例编号',
+            '步骤序号',
+            '录制步骤',
+            '方法',
+            '接口',
+            '状态码',
+            '响应时间（毫秒）',
+            '结果',
+            '资源类型',
+            '媒体类型',
+        ]
+    )
+    for case in cases:
+        for step in case.get('clickSteps', []):
+            for req in step['requests'] or [{}]:
+                network.append(
+                    [
+                        case['id'],
+                        step['index'],
+                        step['step'],
+                        req.get('method'),
+                        req.get('endpoint'),
+                        req.get('status'),
+                        req.get('durationMs'),
+                        req.get('outcome', '无接口请求'),
+                        req.get('resourceType'),
+                        req.get('mimeType'),
+                    ]
+                )
+                for cell in network[network.max_row]:
+                    if cell.data_type == 'f':
+                        cell.data_type = 's'
+    for column, width in zip('ABCDEFGHIJ', [15, 12, 48, 12, 68, 12, 22, 18, 16, 26]):
+        network.column_dimensions[column].width = width
+    network.freeze_panes = 'C2'
 if recording['pages']:
     pages = book.create_sheet('录制页面')
     pages.append(['访问顺序', '页面 URL'])

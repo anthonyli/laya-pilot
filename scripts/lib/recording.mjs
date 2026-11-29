@@ -1,3 +1,10 @@
+import {
+    installClickTasks,
+    trackClickRequests,
+    registerClickHooks,
+    nativeClickMarker,
+    nativeClickBaseline,
+} from './click-requests.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -13,16 +20,21 @@ import {
     runDirectoryName,
     uniqueRunDirectory,
 } from './run-layout.mjs';
-import { finalizeRun, INTERRUPTED_REPLAY_VERDICT, latestReportIndex } from './run-index.mjs';
+import {
+    finalizeRun,
+    INTERRUPTED_REPLAY_VERDICT,
+    latestReportIndex,
+    writeRecordingReport,
+} from './run-index.mjs';
 import { safeText, safeUrl } from './diagnostics.mjs';
 
 const require = createRequire(import.meta.url);
 const importLine = "import { test, expect } from '@playwright/test';";
 const channels = ['chromium', 'chrome', 'msedge'];
 
-function runPlaywright(root, args, cwd, env = process.env) {
+function runPlaywright(root, args, cwd, env = process.env, nodeArgs = []) {
     return new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [path.join(root, 'cli.js'), ...args], {
+        const child = spawn(process.execPath, [...nodeArgs, path.join(root, 'cli.js'), ...args], {
             cwd,
             env,
             stdio: 'inherit',
@@ -144,9 +156,12 @@ async function recordExcel(url, output, options, channel, storageState) {
         );
         return 1;
     }
+    const report = output.replace(/\.spec\.cjs$/, '.recording.html');
+    await writeRecordingReport(report, generated);
     printPanel('Record', resultLabel(0, 'Excel cases saved'), [
         ['EXCEL', [excel, ...generated.cases.map((entry) => `${entry.id} ${entry.title}`)]],
         ...skippedSection(generated),
+        ['REPORT', [report]],
         ['PLAYWRIGHT SOURCE', [output]],
         excelReplaySection(excel, generated, options['ui-adapter']),
     ]);
@@ -178,11 +193,13 @@ async function record(root, input, options) {
     if (!output.endsWith('.spec.cjs')) throw Error('录制用例文件名必须以 .spec.cjs 结尾');
     if (options['excel-out'] && !options['excel-out'].toLowerCase().endsWith('.xlsx'))
         throw Error('Excel 输出文件须以 .xlsx 结尾。');
-    try {
-        await fs.lstat(output);
-        throw Error('目标用例文件已存在，请换一个文件名');
-    } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
+    for (const file of [output, output.replace(/\.spec\.cjs$/, '.recording.html')]) {
+        try {
+            await fs.lstat(file);
+            throw Error('目标用例文件已存在，请换一个文件名：' + file);
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+        }
     }
 
     // An explicit option wins; otherwise the browser setup chose (BROWSER_CHANNEL).
@@ -209,7 +226,14 @@ async function record(root, input, options) {
                 ],
             ],
         ]);
-        const code = await runPlaywright(root, args, directory);
+        const clickFile = path.join(directory, 'clicks.json');
+        const code = await runPlaywright(
+            root,
+            args,
+            directory,
+            { ...process.env, LAYA_CODEGEN_CLICK_FILE: clickFile },
+            ['--import', new URL('./codegen-clicks.mjs', import.meta.url).href],
+        );
         if (code) return code;
         const source = await fs.readFile(draft, 'utf8').catch((error) => {
             if (error.code !== 'ENOENT') throw error;
@@ -227,10 +251,29 @@ async function record(root, input, options) {
                 : header,
         );
         await fs.mkdir(path.dirname(output), { recursive: true });
-        await fs.writeFile(output, spec, { flag: 'wx', mode: 0o600 });
+        const clicks = JSON.parse(await fs.readFile(clickFile, 'utf8'));
+        const metadata = Buffer.from(JSON.stringify(clicks)).toString('base64');
+        await fs.writeFile(output, spec + nativeClickMarker + metadata + '\n', {
+            flag: 'wx',
+            mode: 0o600,
+        });
+        const report = output.replace(/\.spec\.cjs$/, '.recording.html');
+        await writeRecordingReport(report, {
+            cases: [
+                {
+                    id: 'REC-001',
+                    title: '点击步骤',
+                    steps: clicks
+                        .map((s, i) => i + 1 + '. ' + s.text.replace(/\s+/g, ' '))
+                        .join('\n'),
+                    clickSteps: clicks.map((s, i) => ({ index: i + 1, requests: s.requests })),
+                },
+            ],
+        });
         const hasAssertion = /^\s*await expect\(/m.test(spec);
         printPanel('Record', resultLabel(0, 'Case saved'), [
             ['CASE', [output]],
+            ['REPORT', [report]],
             [
                 'NEXT',
                 [
@@ -283,7 +326,28 @@ async function replay(root, input, options) {
                 ['json', { outputFile: path.join(out, RUN_FILES.results) }],
             ],
         };
-        const match = `^${spec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+        let entry = spec;
+        const source = await fs.readFile(spec, 'utf8');
+        if (/\bpage\b/.test(source) && !source.includes('\n// falcon:click-steps-v1\n')) {
+            const baseline = nativeClickBaseline(source);
+            settings.testDir = await fs.realpath(directory);
+            entry = path.join(settings.testDir, path.basename(spec));
+            const hooks = [
+                'const { test } = require(' + JSON.stringify(path.join(root, 'test.js')) + ');',
+                '(' +
+                    registerClickHooks.toString() +
+                    ')(test,' +
+                    JSON.stringify(baseline) +
+                    ',' +
+                    trackClickRequests.toString() +
+                    ',' +
+                    installClickTasks.toString() +
+                    ');',
+                'require(' + JSON.stringify(spec) + ');',
+            ];
+            await fs.writeFile(entry, hooks.join('\n'));
+        }
+        const match = `^${entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
         await fs.writeFile(
             config,
             `module.exports = ${JSON.stringify(settings)};\nmodule.exports.testMatch = new RegExp(${JSON.stringify(match)});\n`,

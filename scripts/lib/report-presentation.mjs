@@ -1,6 +1,14 @@
 // Embedded in the report so it can be opened directly from a copied run directory.
 // The paper, ink, typography, card and status tokens follow software-compare.
 export const reportStyles = `
+main:not(:has(.static-resource)) .resource-filter,
+main:not(:has(#show-static-resources:checked)) .static-resource,
+main:has(#show-static-resources:checked) .api-empty {display:none}
+.resource-filter{display:inline-flex;align-items:center;gap:.4em;margin-bottom:12px;cursor:pointer}
+.click-requests{border-collapse:collapse;width:100%;margin:8px 0;font-size:13px}
+.click-requests caption{text-align:left;font-weight:600}
+.click-requests td,.click-requests th{padding:4px 8px;text-align:left;vertical-align:top;border-bottom:1px solid #ddd;overflow-wrap:anywhere}
+
 :root {
     color-scheme: only light;
     --paper: #f3f4f6;
@@ -156,6 +164,8 @@ export function setupScreenshotViewer() {
             dialog.close();
     });
     dialog.addEventListener('close', () => {
+        // Native close events are queued. Another screenshot may already be open.
+        if (dialog.open) return;
         image.removeAttribute('src');
         trigger?.focus({ preventScroll: true });
     });

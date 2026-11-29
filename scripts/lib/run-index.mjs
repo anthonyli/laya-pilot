@@ -70,6 +70,8 @@ function fromOrdinary(summary) {
             screenshot: e.screenshot,
             error: e.screenshot_error,
             notes: e.notes,
+            recordedRequests: e.recordedRequests,
+            replayRequests: e.replayRequests,
         })),
         assertions: r.assertions || [],
         checks: r.health_checks || [],
@@ -113,6 +115,7 @@ function fromStructured(summary) {
             text: a.reason,
             status: a.status,
             screenshot: a.evidence,
+            replayRequests: a.replayRequests,
             durationMs: a.durationMs,
         })),
         assertions: [],
@@ -146,6 +149,19 @@ const PLAYWRIGHT_STATUS = {
     interrupted: '中断',
 };
 export const INTERRUPTED_REPLAY_VERDICT = '回放已中止，结果不完整';
+
+function playwrightClickSteps(attachments = []) {
+    const file = attachments.find(
+        (a) => a.name === 'click-requests' && a.contentType === 'application/json',
+    );
+    if (!file?.body) return [];
+    try {
+        const steps = JSON.parse(Buffer.from(file.body, 'base64').toString());
+        return Array.isArray(steps) ? steps : [];
+    } catch {
+        return [];
+    }
+}
 
 function fromPlaywright(report, out) {
     const relative = (file) => (file ? path.relative(out, file).split(path.sep).join('/') : '');
@@ -205,6 +221,7 @@ function fromPlaywright(report, out) {
                                   },
                               ]
                             : []),
+                        ...playwrightClickSteps(result.attachments),
                         ...(result.steps || []).map((s) => ({
                             label: s.title,
                             durationMs: s.duration,
@@ -369,14 +386,166 @@ function duration(ms) {
     return Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
 }
 
+const requestFilter =
+    '<label class="resource-filter"><input type="checkbox" id="show-static-resources"> 显示静态资源（JS、CSS、图片等）</label>';
+
+function staticRequest(row) {
+    if (!row) return false;
+    if (['Script', 'Stylesheet', 'Image', 'Font', 'Media'].includes(row.resourceType)) return true;
+    if (!['GET', 'HEAD'].includes(row.method)) return false;
+    if (/json/i.test(row.mimeType || '')) return false;
+    if (
+        /^(?:image|font|audio|video)\/|javascript|ecmascript|text\/css|application\/(?:wasm|font)/i.test(
+            row.mimeType || '',
+        )
+    )
+        return true;
+    return /\.(?:[cm]?js|css|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|wasm|mp[34]|webm|wav)(?:[?#]|$)/i.test(
+        row.endpoint,
+    );
+}
+
+function clickRequestTable(recorded, replayed, recordingOnly = false) {
+    if (!Array.isArray(recorded) && !Array.isArray(replayed)) return '';
+    const pairs = [];
+    const indexed = new Map();
+    for (const [side, rows] of [
+        ['recorded', recorded],
+        ['replayed', replayed],
+    ]) {
+        const counts = new Map();
+        for (const row of rows || []) {
+            const key = JSON.stringify([row.click || 1, row.method, row.endpoint]);
+            const index = counts.get(key) || 0;
+            counts.set(key, index + 1);
+            const occurrences = indexed.get(key) || [];
+            indexed.set(key, occurrences);
+            if (!occurrences[index]) {
+                occurrences[index] = {
+                    method: row.method,
+                    endpoint: row.endpoint,
+                    click: row.click,
+                    clickLabel: row.clickLabel,
+                };
+                pairs.push(occurrences[index]);
+            }
+            occurrences[index][side] = row;
+        }
+    }
+    function value(row, measured) {
+        if (!row) return measured ? '未观察到' : '未采集';
+        return [
+            row.status,
+            Number.isFinite(row.durationMs) ? row.durationMs + ' ms' : '',
+            row.outcome !== '完成' && row.outcome,
+        ]
+            .filter(Boolean)
+            .map(escape)
+            .join(' · ');
+    }
+    if (!pairs.length)
+        return (
+            '<div class="note">点击接口 · ' +
+            [recorded && '录制无请求', replayed && '回放无请求'].filter(Boolean).join(' · ') +
+            '</div>'
+        );
+    return (
+        '<table class="click-requests"><caption>点击接口</caption><thead><tr><th>接口</th><th>录制状态 / 耗时</th>' +
+        (recordingOnly ? '' : '<th>回放状态 / 耗时</th>') +
+        '</tr></thead><tbody>' +
+        (pairs.every((p) => staticRequest(p.replayed || p.recorded))
+            ? '<tr class="api-empty"><td colspan="' +
+              (recordingOnly ? 2 : 3) +
+              '">本次点击未观察到 API 请求</td></tr>'
+            : '') +
+        pairs
+            .map(
+                (pair) =>
+                    (staticRequest(pair.replayed || pair.recorded)
+                        ? '<tr class="static-resource"><td>'
+                        : '<tr><td>') +
+                    (pair.click
+                        ? '<small>点击 ' +
+                          escape(pair.click) +
+                          ' · ' +
+                          escape(pair.clickLabel) +
+                          '</small> '
+                        : '') +
+                    escape(pair.method) +
+                    ' ' +
+                    escape(pair.endpoint) +
+                    '</td><td>' +
+                    value(pair.recorded, recorded) +
+                    '</td>' +
+                    (recordingOnly ? '' : '<td>' + value(pair.replayed, replayed) + '</td>') +
+                    '</tr>',
+            )
+            .join('') +
+        '</tbody></table>'
+    );
+}
+
+export async function writeRecordingReport(file, generated) {
+    const cases = generated.cases.map((c) => {
+        const steps = c.steps.split('\n').map((step, i) => {
+            const click = c.clickSteps?.find((s) => s.index === i + 1);
+            return (
+                '<li><div class="step"><b>' +
+                escape(step) +
+                '</b>' +
+                clickRequestTable(click?.requests, undefined, true) +
+                '</div></li>'
+            );
+        });
+        return (
+            '<section><h2>' +
+            escape(c.id + ' · ' + c.title) +
+            '</h2><ul class="timeline">' +
+            steps.join('') +
+            '</ul></section>'
+        );
+    });
+    await fs.writeFile(
+        file,
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Falcon · 录制步骤</title><style>' +
+            reportStyles +
+            '</style><main><h1>录制步骤</h1>' +
+            requestFilter +
+            cases.join('') +
+            (generated.formCandidates?.length
+                ? '<section><h2>表单校验候选</h2><table><thead><tr><th>页面 / 表单</th><th>字段</th><th>场景</th><th>测试输入</th><th>待确认的预期</th></tr></thead><tbody>' +
+                  generated.formCandidates
+                      .map(
+                          (c) =>
+                              '<tr>' +
+                              [
+                                  [c.page, c.form].filter(Boolean).join(' · '),
+                                  c.field,
+                                  c.scenario,
+                                  c.input,
+                                  c.expected,
+                              ]
+                                  .map((value) => '<td>' + escape(value) + '</td>')
+                                  .join('') +
+                              '</tr>',
+                      )
+                      .join('') +
+                  '</tbody></table></section>'
+                : '') +
+            '</main></html>',
+        { flag: 'wx', mode: 0o600 },
+    );
+}
+
 function caseHtml(c) {
     const kind = outcome(c.status);
     const shot = (file, label) => screenshotButton(file, `${c.id} · ${c.title} · ${label}`);
     const rows = c.timeline
         .map(
             (t) => `<li class="${outcome(t.status)}">
-  <div class="step"><span class="badge ${outcome(t.status)}">${escape(t.status || '')}</span>
-  <b>${escape(t.label)}</b> ${escape(t.text || '')}<small>${t.at ? escape(clock(t.at)) + ' · ' : ''}耗时 ${duration(t.durationMs)}</small>
+  <div class="step">${t.status ? `<span class="badge ${outcome(t.status)}">${escape(t.status)}</span>` : ''}
+  <b>${escape(t.label)}</b> ${escape(t.text || '')}${t.at || Number.isFinite(t.durationMs) ? `<small>${t.at ? escape(clock(t.at)) + ' · ' : ''}耗时 ${duration(t.durationMs)}</small>` : ''}
+  ${clickRequestTable(t.recordedRequests, t.replayRequests)}
   ${(t.notes || []).map((note) => `<div class="note">${escape(note)}</div>`).join('')}
   ${t.error ? `<div class="note">${escape(t.error)}</div>` : ''}</div>
   ${shot(t.screenshot, t.label)}
@@ -434,6 +603,7 @@ export function renderIndex(view, assessment, files, hasTrace = false) {
 ${view.error?.screenshot && !view.cases.some((c) => c.screenshot === view.error.screenshot) ? `<section class="run-evidence final"><h3>运行失败时的页面</h3>${screenshotButton(view.error.screenshot, '运行失败时的页面')}</section>` : ''}
 ${view.externalReport ? `<p>Playwright 原始报告：<a href="${href(view.externalReport)}">${escape(view.externalReport)}</a></p>` : ''}
 <h2 class="section-title">用例</h2>
+${requestFilter}
 ${cases.map(caseHtml).join('\n') || '<p>没有用例结果。</p>'}
 <h2 class="section-title">本目录文件</h2><div class="resources"><ul class="file-list">${links}</ul>
 ${hasTrace || view.cases.some((c) => c.trace) ? `<p><small>执行轨迹记录了每次点击、页面变化和接口请求：<code>npx playwright show-trace 文件路径</code>，或把文件拖到 https://trace.playwright.dev 打开（只在本机浏览器中解析）。通过的用例不保留轨迹。</small></p>` : ''}

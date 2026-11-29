@@ -1,3 +1,4 @@
+import { nativeClickBaseline } from './click-requests.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,6 +100,8 @@ function locator(call) {
 }
 
 export function recordedCase(source) {
+    const baseline = nativeClickBaseline(source);
+    const clickSteps = [];
     sourceLines = source.split(/\r?\n/);
     const skipped = [];
     const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
@@ -227,6 +230,15 @@ export function recordedCase(source) {
         ) {
             steps.push(`${actionNames[action]}「${name}」${recordedRoles[role] ?? ''}`);
         } else unsupported(call);
+        if (['click', 'check', 'uncheck'].includes(action)) {
+            const match = baseline.findIndex((s) => s.text === name);
+            if (match >= 0)
+                clickSteps.push({
+                    index: steps.length,
+                    step: steps.at(-1),
+                    requests: baseline.splice(match, 1)[0].requests,
+                });
+        }
     }
     if (!url || steps.length < 2) throw Error('录制至少需要一个明确的网址和一项操作或预期。');
     expected.push(assertions ? '录制设置的步骤预期全部满足' : '业务结果待补充（录制时未设置预期）');
@@ -236,6 +248,7 @@ export function recordedCase(source) {
         id: 'REC-001',
         title: /^(test|录制用例)$/i.test(name) ? '浏览器录制流程' : name,
         preconditions: '',
+        ...(clickSteps.length && { clickSteps }),
         data: Object.keys(data).length ? JSON.stringify(data, null, 2) : '',
         steps: steps.map((step, index) => `${index + 1}. ${step}`).join('\n'),
         expected: expected.join('\n'),

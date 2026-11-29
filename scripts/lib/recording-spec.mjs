@@ -1,3 +1,4 @@
+import { installClickTasks, trackClickRequests } from './click-requests.mjs';
 import { recordedReviewPrefix, replayData } from './language.mjs';
 import {
     replayEditorOperation,
@@ -109,6 +110,13 @@ export function renderRecordingSpec(recording, channel) {
     const ui = resolveUiAdapters(recording.uiAdapters);
     const selectMarkup = selectSelectors(ui);
     const statements = ["const { test, expect } = require('playwright/test');"];
+    const measured = recording.actions.some((a) => Array.isArray(a.clickRequests));
+    if (measured)
+        statements.push(
+            '// falcon:click-steps-v1',
+            installClickTasks.toString(),
+            trackClickRequests.toString(),
+        );
     const parameterized = Object.keys(recording.parameters || {}).length > 0;
     if (parameterized) statements.push(replayData.toString());
     if (recording.actions.some((a) => a.kind === 'editor'))
@@ -180,8 +188,19 @@ export function renderRecordingSpec(recording, channel) {
             findNamedIcon.toString(),
         );
     if (channel) statements.push(`test.use({ channel: ${JSON.stringify(channel)} });`);
-    statements.push('', "test('录制用例', async ({ page }) => {");
+    statements.push('', "test('录制用例', async ({ page }, testInfo) => {");
     if (usesCreatedRow) statements.push('    let createdRecord;');
+    if (measured)
+        statements.push(
+            '    const clickSteps = [];',
+            '    let followup;',
+            '    let current;',
+            '    const tracker = testInfo && await trackClickRequests(page, installClickTasks, (_, name) => {',
+            '        if (followup && current?.replayRequests && name === followup.text) current = followup;',
+            '        if (current) return current.replayRequests ??= [];',
+            '    });',
+            '    try {',
+        );
     if (parameterized)
         statements.push(
             `    const data = replayData(${JSON.stringify(recording.parameters)}, {}, new Date().toISOString().replace(/[:.]/g, '-'));`,
@@ -190,6 +209,17 @@ export function renderRecordingSpec(recording, channel) {
         statements.push(`    await page.goto(${JSON.stringify(recording.url)});`);
     for (let index = 0; index < recording.actions.length; index++) {
         const action = recording.actions[index];
+        if (measured) {
+            const label = '步骤 ' + (index + 1);
+            const text = action.target?.name || action.kind;
+            statements.push(
+                '    current = ' +
+                    JSON.stringify({ label, text, recordedRequests: action.clickRequests }) +
+                    ';',
+                '    clickSteps.push(current);',
+                '    followup = undefined;',
+            );
+        }
         if (action.kind === 'editor') {
             statements.push(
                 `    await replayEditorOperation(page, ${JSON.stringify(action.operation)}${parameterized ? ', data' : ''});`,
@@ -246,6 +276,22 @@ export function renderRecordingSpec(recording, channel) {
                 next?.kind === 'click' && next.target?.role === 'button' ? next.target : null;
             const preserveCancel = nextButton && cancelConfirmationButton.test(nextButton.name);
             const nextTarget = nextButton && recordedLocator(nextButton, ui);
+            const confirmNext =
+                nextButton &&
+                ['dialog', '弹窗'].includes(nextButton.scope) &&
+                saveConfirmationButton.test(nextButton.name) &&
+                nextTarget;
+            if (measured && confirmNext) {
+                const step = {
+                    label: '步骤 ' + (index + 2),
+                    text: nextButton.name,
+                    recordedRequests: next.clickRequests,
+                };
+                statements.push(
+                    '    followup = ' + JSON.stringify(step) + ';',
+                    '    clickSteps.push(followup);',
+                );
+            }
             statements.push(
                 '    {',
                 `        const result = await verifyCreateClick(page, () => ${target}.click(), readCreateState, compareCreateStates, ${JSON.stringify(ui)}${preserveCancel ? ', undefined, false' : ''});`,
@@ -253,12 +299,7 @@ export function renderRecordingSpec(recording, channel) {
                 "        expect(result.status, result.reason).toBe('通过');",
                 ...(usesCreatedRow ? ['        createdRecord = result.createdRecord;'] : []),
             );
-            if (
-                nextButton &&
-                ['dialog', '弹窗'].includes(nextButton.scope) &&
-                saveConfirmationButton.test(nextButton.name) &&
-                nextTarget
-            ) {
+            if (confirmNext) {
                 statements.push(
                     `        if (await needsSaveFollowup(page, ${JSON.stringify(ui.dialog)}, ${JSON.stringify(nextButton.name)}, result.autoConfirmed)) await ${nextTarget}.click();`,
                 );
@@ -292,5 +333,16 @@ export function renderRecordingSpec(recording, channel) {
             : (JSON.stringify(argument) ?? '');
         statements.push(`    await ${target}.${method}(${arg});`);
     }
+    if (measured)
+        statements.push(
+            '    } finally {',
+            '        if (tracker) {',
+            '            current = null;',
+            '            await tracker.flush();',
+            '            await tracker.close();',
+            "            await testInfo.attach('click-requests', {body: JSON.stringify(clickSteps.filter(s => s.recordedRequests || s.replayRequests)), contentType: 'application/json'});",
+            '        }',
+            '    }',
+        );
     return [...statements, '});', ''].join('\n');
 }

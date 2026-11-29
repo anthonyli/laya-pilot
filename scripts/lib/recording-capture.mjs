@@ -26,6 +26,8 @@ import {
 } from './recorded-navigation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { installClickTasks, trackClickRequests } from './click-requests.mjs';
+
 const maximumActions = 300;
 const observationMs = 2200;
 const minimumObservationMs = 600;
@@ -590,14 +592,19 @@ function installRecorder(
         return true;
     }
     let beforeSave;
+    const controlClicks = new WeakMap();
     function emit(action, before = state()) {
-        void globalThis[binding]({ ...action, before }).catch(() => {});
         if (
             action.kind === 'click' &&
             action.target?.role === 'button' &&
             /^(save|submit|保存|提交|保存并关闭)$/i.test(action.target.name)
         )
             beforeSave = readCreateState(createUi);
+        const clickAt =
+            window.event?.type === 'click'
+                ? performance.timeOrigin + window.event.timeStamp
+                : controlClicks.get(window.event?.target);
+        void globalThis[binding]({ ...action, before, clickAt }).catch(() => {});
     }
     // Passwords travel only over the private binding. A committed field edit is staged
     // in memory before navigation. Only a trusted submission can claim that draft.
@@ -862,6 +869,13 @@ function installRecorder(
             const path = event.composedPath().filter((item) => item instanceof Element);
             if (path.some((element) => element.hasAttribute(toolAttribute))) return;
             const element = path.find((item) => item.matches(actionControls));
+            if (element?.matches('input[type=checkbox], input[type=radio], select')) {
+                const at = performance.timeOrigin + event.timeStamp;
+                controlClicks.set(element, at);
+                setTimeout(() => {
+                    if (controlClicks.get(element) === at) controlClicks.delete(element);
+                }, 0);
+            }
             if (mark?.getAttribute('aria-pressed') === 'true') {
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -1564,6 +1578,12 @@ export async function captureRecording({
             }
             append({ ...event, before });
         });
+        const clickRows = new Map();
+        const clickTracker = await trackClickRequests(page, installClickTasks, (at) => {
+            const rows = [];
+            clickRows.set(at, rows);
+            return rows;
+        });
         const recorderOptions = {
             credentialBinding,
             credentialNonce,
@@ -1704,6 +1724,12 @@ export async function captureRecording({
             } else {
                 action.reason = `导航图标「${candidate.iconClass}」的展开目标未确认。`;
             }
+        }
+        await clickTracker.flush();
+        await clickTracker.close();
+        for (const action of actions) {
+            if (clickRows.has(action.clickAt)) action.clickRequests = clickRows.get(action.clickAt);
+            delete action.clickAt;
         }
         await persistLogin();
         if (attempt)

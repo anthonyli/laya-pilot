@@ -53,4 +53,17 @@ test('local report opens screenshot evidence in place and returns focus on close
         await dialog.waitFor({ state: 'hidden' });
         assert.ok(await button.evaluate((el) => document.activeElement === el));
     }
+    // Exercise a close and reopen before Chromium dispatches the queued close event.
+    const reopened = await page.evaluate(async ([first, next]) => {
+        const viewer = document.querySelector('.viewer');
+        document.querySelector(`[data-shot="${first}"]`).click();
+        const closed = new Promise((resolve) =>
+            viewer.addEventListener('close', resolve, { once: true }),
+        );
+        viewer.close();
+        document.querySelector(`[data-shot="${next}"]`).click();
+        await closed;
+        return { open: viewer.open, image: viewer.querySelector('img').getAttribute('src') };
+    }, files.slice(0, 2).map(encodeURIComponent));
+    assert.deepEqual(reopened, { open: true, image: encodeURIComponent(files[1]) });
 });

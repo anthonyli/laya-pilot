@@ -1967,6 +1967,7 @@ export class Engine {
                 );
             const data = replayData(parseData(c.data), this.config.data, this.config.runId);
             this.caseData = data;
+            const templateSteps = lines(c.steps);
             let steps = lines(variables(c.steps, data));
             let expected = lines(variables(c.expected, data));
             const preconditions = lines(variables(c.preconditions, data));
@@ -2064,6 +2065,12 @@ export class Engine {
                     let text = original;
                     const stepStarted = performance.now();
                     const firstEvent = this.events.length;
+                    const clickStep = {};
+                    const baseline = c.clickSteps?.find(
+                        (s) => s.index === index + 1 && s.step === templateSteps[index],
+                    );
+                    if (baseline) clickStep.recordedRequests = baseline.requests;
+                    this.clickStep = clickStep;
                     let status = '已完成';
                     if (healthExpected.length)
                         this.diagnostics?.setStep({ index: index + 1, text });
@@ -2075,6 +2082,7 @@ export class Engine {
                             this.actions < (this.caseStepLimit ?? Infinity) &&
                             (await this.enterRecordedPage(businessEntry, resetUrl))
                         ) {
+                            delete clickStep.recordedRequests;
                             replaced = businessEntry.prefix.length;
                             text = `直达录制业务入口 ${businessEntry.url}`;
                             console.log('  ' + text);
@@ -2083,6 +2091,7 @@ export class Engine {
                         status = '未完成';
                         throw error;
                     } finally {
+                        this.clickStep = null;
                         const durationMs = Math.round(performance.now() - stepStarted);
                         if (
                             healthExpected.length &&
@@ -2104,6 +2113,7 @@ export class Engine {
                             .map((event) => event.note)
                             .filter(Boolean);
                         const sequence = await capture({
+                            ...clickStep,
                             durationMs,
                             ...(notes.length && { notes }),
                             phase: 'step',
@@ -2279,6 +2289,8 @@ export class Engine {
         if (result.status === '通过') this.completedCreatedRecord = this.createdRecord;
         this.pristine = false;
         result.duration_ms = Math.round(performance.now() - started);
+        // Polling started by a click keeps the tracker busy. The comparison is diagnostic only.
+        await this.clickTracker?.flush(Math.min(1500, this.config.pageTimeout ?? 1500));
         return result;
     }
 }

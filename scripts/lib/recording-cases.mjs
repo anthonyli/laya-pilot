@@ -1088,6 +1088,17 @@ export function recordedScenarios(
             if (step.startsWith(recordedReviewPrefix)) skipped.push(`${id} 第 ${j + 1} 步 ${step}`);
             return `${j + 1}. ${step}`;
         });
+        const clickSteps = entries.flatMap(({ action }, index) =>
+            action?.clickRequests && action !== entries[index + 1]?.action
+                ? [
+                      {
+                          index: index + 1,
+                          step: steps[index].replace(/^\d+\. /, ''),
+                          requests: action.clickRequests,
+                      },
+                  ]
+                : [],
+        );
         const write =
             actions.some(possibleWrite) ||
             entries.some(({ step }) => {
@@ -1137,6 +1148,7 @@ export function recordedScenarios(
         return {
             id,
             title: sceneNames[scene.kind],
+            ...(clickSteps.length && { clickSteps }),
             preconditions: write ? writePrecondition : '',
             data: JSON.stringify({ ...parameters, recordedScene: scene }),
             steps: steps.join('\n'),
@@ -1257,6 +1269,7 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
     const skipped = [...(recording.skipped ?? [])];
     const lineage = new Map();
     let entry = [`打开网址 ${initial}`];
+    let entryClickSteps = [];
     let entryUrl = initial;
     let segment = [];
     let intent;
@@ -1339,6 +1352,21 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
                 .join('\n'),
             expected: [...new Set(expected)].join('\n'),
         };
+        const labels = lines(result.steps);
+        const clickSteps = [...entryClickSteps];
+        let cursor = entry.length;
+        for (const action of actions) {
+            const label = orderedSteps([action]).at(-1);
+            const index = labels.findIndex(
+                (line, index) =>
+                    index >= cursor && (line === label || line === label + '并验证新增记录'),
+            );
+            if (index < 0) continue;
+            cursor = index + 1;
+            if (action.clickRequests)
+                clickSteps.push({ index: cursor, step: label, requests: action.clickRequests });
+        }
+        if (clickSteps.length) result.clickSteps = clickSteps;
         cases.push(result);
         lastCase = blocking
             ? null
@@ -1405,6 +1433,7 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
             if (url === entryUrl && !segment.length) continue;
             if (segment.length) add(intent?.kind ?? 'custom', segment, null, []);
             entry = [`打开网址 ${url}`];
+            entryClickSteps = [];
             entryUrl = url;
             lastQuery = undefined;
             lastCase = undefined;
@@ -1512,6 +1541,11 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
                 : replayable
                   ? [...entry, ...steps]
                   : entry;
+            entryClickSteps = changed
+                ? []
+                : replayable
+                  ? cases.at(-1).clickSteps || []
+                  : entryClickSteps;
             entryUrl = destination;
             lastQuery = undefined;
         } else if (action.kind === 'click' && detailControl.test(name)) {
