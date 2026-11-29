@@ -62,7 +62,8 @@ test('Blank and loading application states are not treated as ready', async () =
     const page = {
         frames: () => [
             {
-                evaluate: async () => {
+                evaluate: async (_fn, ...args) => {
+                    if (args.length) return;
                     reads++;
                     return queue.shift() || { controls: 8, busy: false, signature: 'app' };
                 },
@@ -77,6 +78,21 @@ test('Blank and loading application states are not treated as ready', async () =
         waitForTimeout: page.waitForTimeout,
     };
     await assert.rejects(waitForReady(blank, { timeout: 15, minimum: 0 }), /仍为空白或加载中/);
+});
+
+test('an unreadable child frame does not block usable controls in the main document', async () => {
+    const page = {
+        frames: () => [
+            { evaluate: async () => ({ controls: 2, busy: false, signature: 'ready' }) },
+            {
+                evaluate: async () => {
+                    throw Error('frame was detached');
+                },
+            },
+        ],
+    };
+    const result = await waitForReady(page, { minimum: 0 });
+    assert.equal(result.controls, 2);
 });
 
 test('Critical resource errors stop waiting instead of triggering refresh loops', async () => {

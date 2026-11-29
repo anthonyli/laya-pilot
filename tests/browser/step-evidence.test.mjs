@@ -124,7 +124,6 @@ test('step and assertion screenshots precede later actions and retain original i
             const screenshot = page.screenshot.bind(page);
             page.screenshot = async (options) => {
                 captures.push({
-                    file: options.path,
                     open: await page.locator('dialog').isVisible(),
                 });
                 return screenshot(options);
@@ -161,8 +160,18 @@ test('step and assertion screenshots precede later actions and retain original i
             for (const e of result.evidence) {
                 assert.equal(e.url, url + '/');
                 assert.ok(Number.isFinite(Date.parse(e.at)));
-                assert.ok((await fs.stat(path.join(out, e.screenshot))).size > 0);
+                assert.match(e.screenshot, /\.jpg$/);
+                const bytes = await fs.readFile(path.join(out, e.screenshot));
+                assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
             }
+            const firstImage = await fs.readFile(path.join(out, result.evidence[0].screenshot));
+            const dimensions = await page.evaluate(async (b64) => {
+                const img = new Image();
+                img.src = 'data:image/jpeg;base64,' + b64;
+                await img.decode();
+                return { width: img.naturalWidth, height: img.naturalHeight };
+            }, firstImage.toString('base64'));
+            assert.deepEqual(dimensions, page.viewportSize());
             const again = await engine.runCase(input);
             const paths = [result, again].flatMap((r) => [
                 r.screenshot,
@@ -214,12 +223,14 @@ test('capture errors do not change assertions or link partial files, and scopes 
             let captureCount = 0;
             page.screenshot = async (options) => {
                 captureCount++;
-                if (captureCount <= 2) {
-                    await fs.writeFile(options.path, 'partial');
-                    throw Error('injected capture failure');
-                }
+                if (captureCount === 1) return Buffer.alloc(0);
+                if (captureCount === 2) throw Error('injected capture failure');
                 return screenshot(options);
             };
+            // The last evidence write fails on disk after the page was captured successfully.
+            await fs.mkdir(path.join(out, 'cases/001-弹窗证据/03-预期2-失败.jpg'), {
+                recursive: true,
+            });
             const result = await engine.runCase(
                 caseInput(url, {
                     steps: '点击“打开”',
@@ -233,11 +244,11 @@ test('capture errors do not change assertions or link partial files, and scopes 
             );
             assert.equal(result.evidence[1].scope, '弹窗');
             assert.equal(result.evidence[2].scope, '弹窗');
-            for (const e of result.evidence.slice(0, 2)) {
-                assert.equal(e.screenshot, undefined);
-                assert.match(e.screenshot_error, /injected capture failure/);
-            }
-            assert.ok(result.evidence[2].screenshot);
+            for (const e of result.evidence.slice(0, 2)) assert.equal(e.screenshot, undefined);
+            assert.match(result.evidence[0].screenshot_error, /截图文件为空/);
+            assert.match(result.evidence[1].screenshot_error, /injected capture failure/);
+            assert.equal(result.evidence[2].screenshot, undefined);
+            assert.match(result.evidence[2].screenshot_error, /EISDIR|EPERM|EACCES/);
             assert.ok(result.screenshot);
         } finally {
             await browser.close();

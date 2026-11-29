@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { PendingWrites } from './pending-writes.mjs';
 import fs from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
-import { CaseDirectories, RUN_FILES, logFile, slug } from './run-layout.mjs';
+import { CaseDirectories, RUN_FILES, logFile, slug, stepScreenshotOptions } from './run-layout.mjs';
 import { CaseTraces } from './case-trace.mjs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -287,7 +287,7 @@ export class Workflow {
     evidencePath(c, name) {
         return `${this.evidenceDirectory(c)}/${name}`;
     }
-    /** Screenshot after each logical step: 03-第3步-click-保存-通过.png, numbered like the steps. */
+    /** Screenshot after each logical step: 03-第3步-click-保存-通过.jpg, numbered like the steps. */
     async captureStep(entry, group, recorded = []) {
         const step = this.case.failedStep;
         entry.text = step
@@ -296,10 +296,13 @@ export class Workflow {
               ? recorded.map((r) => describeStep(r, this.variables)).join('；')
               : OPERATION_LABELS[entry.step] || entry.step;
         const retry = entry.attempt > 1 || entry.status !== '通过' ? `-第${entry.attempt}次` : '';
-        const name = `${String(group).padStart(2, '0')}-${slug(entry.text.replace(/[「」]/g, ''), 30)}${retry}-${entry.status}.png`;
+        const name = `${String(group).padStart(2, '0')}-${slug(entry.text.replace(/[「」]/g, ''), 30)}${retry}-${entry.status}.jpg`;
         entry.evidence = this.evidencePath(this.case, name);
         await this.page
-            .screenshot({ path: path.join(this.config.out, entry.evidence), timeout: 5000 })
+            .screenshot({
+                ...stepScreenshotOptions,
+                path: path.join(this.config.out, entry.evidence),
+            })
             .catch(() => {
                 entry.evidence = '';
             });
@@ -1211,7 +1214,11 @@ export class Workflow {
         // Capture evidence before closing any remaining form for the next case.
         c.evidence = this.evidencePath(c, 'final.png');
         await this.page
-            .screenshot({ path: path.join(this.config.out, c.evidence), timeout: 5000 })
+            .screenshot({
+                path: path.join(this.config.out, c.evidence),
+                scale: 'css',
+                timeout: 5000,
+            })
             .catch(() => {
                 c.evidence = '';
             });
@@ -1610,7 +1617,11 @@ export class Workflow {
                 }
             c.evidence = this.evidencePath(c, 'final.png');
             await this.page
-                .screenshot({ path: path.join(this.config.out, c.evidence), timeout: 5000 })
+                .screenshot({
+                    path: path.join(this.config.out, c.evidence),
+                    scale: 'css',
+                    timeout: 5000,
+                })
                 .catch(() => {
                     c.evidence = '';
                 });

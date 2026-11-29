@@ -19,6 +19,9 @@ export const RUN_FILES = {
     trace: 'trace/trace.zip',
 };
 
+// One pixel per CSS pixel keeps form text legible without encoding the monitor's native scale.
+export const stepScreenshotOptions = { type: 'jpeg', quality: 82, scale: 'css', timeout: 5000 };
+
 export const projectRunsDirectory = (cwd = process.cwd()) => path.join(cwd, 'runs', 'laya-pilot');
 export const LATEST_RUN = 'latest.json';
 

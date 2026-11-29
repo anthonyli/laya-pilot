@@ -1,99 +1,167 @@
 import { Halt } from './language.mjs';
 
-// Wait for the application, not merely the outer document's DOMContentLoaded.
+const previousReady = new WeakMap();
+
+function readFrameState() {
+    const key = Symbol.for('falcon.frameReadiness');
+    let cache = document[key];
+    if (!cache) {
+        cache = document[key] = { revision: 0, candidates: null, waiters: new Set() };
+        // Only invalidate the candidate list here. Layout is read on demand during replay.
+        const observer = new MutationObserver((records) => {
+            // Target discovery tags controls without changing the application's state.
+            if (records.every((record) => record.attributeName === 'data-laya-live-ref')) return;
+            cache.revision++;
+            cache.candidates = null;
+            for (const wake of cache.waiters) wake();
+        });
+        observer.observe(document, {
+            subtree: true,
+            childList: true,
+            characterData: true,
+            attributes: true,
+        });
+    }
+    const visible = (element) => {
+        const box = element.getBoundingClientRect();
+        return (
+            box.width > 0 &&
+            box.height > 0 &&
+            getComputedStyle(element).visibility !== 'hidden' &&
+            !element.closest('[aria-hidden="true"],[inert]')
+        );
+    };
+    cache.candidates ??= Array.from(
+        document.querySelectorAll(
+            'button,input:not([type=hidden]),select,textarea,a[href],[role=tab],[role=combobox],[role=menuitem]',
+        ),
+    );
+    const controls = cache.candidates.filter(visible);
+    const busy =
+        !document.body ||
+        Array.from(
+            document.querySelectorAll(
+                '[aria-busy=true],.ant-spin-spinning,.el-loading-mask,[role=progressbar]',
+            ),
+        ).some(visible) ||
+        document.body.innerText
+            .split('\n')
+            .some((line) =>
+                /^(?:loading\.{0,3}|加载中[.。…]*|正在加载[.。…]*)$/i.test(line.trim()),
+            );
+    const signature = controls.slice(0, 60).map((element) => [
+        element.tagName,
+        element.getAttribute('role'),
+        element.getAttribute('aria-label'),
+        element.getAttribute('placeholder'),
+        element.disabled,
+        element.textContent
+            ?.trim()
+            .slice(0, 25)
+            .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ''),
+    ]);
+    return {
+        controls: controls.length,
+        busy,
+        revision: cache.revision,
+        signature: JSON.stringify([
+            performance.timeOrigin,
+            location.href,
+            controls.length,
+            signature,
+        ]),
+    };
+}
+
+// A bounded timer also covers CSS-only visibility changes and newly attached frames.
+function waitForFrameChange({ revision, timeout }) {
+    const cache = document[Symbol.for('falcon.frameReadiness')];
+    return new Promise((resolve) => {
+        // Coalesce animation or spinner mutations while the frame is still blocked.
+        const earliest = performance.now() + Math.min(50, timeout);
+        const wake = () => {
+            cache?.waiters.delete(wake);
+            clearTimeout(timer);
+            setTimeout(resolve, Math.max(0, earliest - performance.now()));
+        };
+        const timer = setTimeout(wake, timeout);
+        if (cache && cache.revision === revision) cache.waiters.add(wake);
+        else wake();
+    });
+}
+
 export async function waitForReady(
     page,
-    { timeout = 18000, minimum = 600, failures = () => [], pauseForRedirect } = {},
+    { timeout = 18000, minimum = 300, failures = () => [], pauseForRedirect } = {},
 ) {
     let start = Date.now();
-    let stableSince = Date.now(),
+    let prior = previousReady.get(page);
+    previousReady.delete(page);
+    let stableSince = start,
         previous = '',
         last;
     while (Date.now() - start < timeout) {
         if (pauseForRedirect && (await pauseForRedirect())) {
             start = stableSince = Date.now();
             previous = '';
+            prior = null;
         }
+        const frames = page.frames();
+        const states = await Promise.all(
+            frames.map((frame, i) =>
+                frame.evaluate(readFrameState).catch(() => ({
+                    controls: 0,
+                    busy: i === 0,
+                    unreadable: true,
+                })),
+            ),
+        );
+        const count = states.reduce((n, s) => n + s.controls, 0);
+        const busy = states.some((s) => s.busy);
+        const fingerprint = JSON.stringify(states.map((s) => s.signature));
+        const revisions = JSON.stringify(states.map((s) => s.revision));
+        const now = Date.now();
+        last = { count, busy };
         const errors = failures().filter(
             (x) =>
                 x.status >= 500 &&
                 (/\.html?$|\.js$|\.css$/i.test(x.path) || x.resourceType === 'document'),
         );
-        const states = [];
-        for (const frame of page.frames())
-            try {
-                states.push(
-                    await frame.evaluate(() => {
-                        const visible = (e) => {
-                            const r = e.getBoundingClientRect(),
-                                s = getComputedStyle(e);
-                            return (
-                                r.width > 0 &&
-                                r.height > 0 &&
-                                s.display !== 'none' &&
-                                s.visibility !== 'hidden' &&
-                                !e.closest('[aria-hidden="true"],[inert]')
-                            );
-                        };
-                        const body = document.body;
-                        if (!body) return { controls: 0, busy: true, text: '' };
-                        const text = body.innerText.trim(),
-                            controls = [
-                                ...document.querySelectorAll(
-                                    'button,input:not([type=hidden]),select,textarea,a[href],[role=tab],[role=combobox],[role=menuitem]',
-                                ),
-                            ].filter(visible);
-                        const loading =
-                            [
-                                ...document.querySelectorAll(
-                                    '[aria-busy=true],.ant-spin-spinning,.el-loading-mask,[role=progressbar]',
-                                ),
-                            ].some(visible) ||
-                            text
-                                .split('\n')
-                                .some((x) =>
-                                    /^(?:loading\.{0,3}|加载中[.。…]*|正在加载[.。…]*)$/i.test(
-                                        x.trim(),
-                                    ),
-                                );
-                        return {
-                            controls: controls.length,
-                            busy: loading,
-                            text: text.slice(0, 240),
-                            signature: controls
-                                .slice(0, 60)
-                                .map((x) =>
-                                    [
-                                        x.getAttribute('role'),
-                                        x.tagName,
-                                        x.getAttribute('placeholder'),
-                                        x.getAttribute('aria-label'),
-                                        x.textContent?.trim().slice(0, 25),
-                                    ].join(':'),
-                                )
-                                .join('|'),
-                        };
-                    }),
-                );
-            } catch {}
-        const count = states.reduce((n, s) => n + s.controls, 0),
-            busy = states.some((s) => s.busy),
-            fingerprint = states.map((s) => s.signature || '').join('|');
-        last = { count, busy };
-        // A shell may preload unrelated microfrontends. Their errors must not block
-        // an already usable page; only correlate critical errors with an unready UI.
         if (errors.length && (busy || count === 0))
             throw new Halt(
                 '页面资源加载失败',
                 errors.map((x) => x.path + ' HTTP ' + x.status).join('；'),
             );
-        if (fingerprint !== previous || busy || count === 0) {
-            previous = fingerprint;
-            stableSince = Date.now();
+        if (fingerprint !== previous || busy || count === 0) stableSince = now;
+        if (prior?.fingerprint === fingerprint && prior.revisions === revisions && !busy && count)
+            stableSince = prior.stableSince;
+        prior = null;
+        previous = busy || !count ? '' : fingerprint;
+        const remaining = minimum - (now - stableSince);
+        if (count && !busy && remaining <= 0) {
+            previousReady.set(page, { fingerprint, revisions, stableSince });
+            return { duration_ms: now - start, controls: count };
         }
-        if (count > 0 && !busy && Date.now() - stableSince >= minimum)
-            return { duration_ms: Date.now() - start, controls: count };
-        await page.waitForTimeout(150);
+        const budget = timeout - (now - start);
+        if (budget <= 0) break;
+        if (count && !busy) {
+            await page.waitForTimeout(Math.min(remaining, budget));
+        } else {
+            // Watch the blocking frame. A blank shell may be waiting for an iframe to attach.
+            const index = Math.max(
+                0,
+                states.findIndex((state) => state.busy),
+            );
+            const delay = Math.min(250, budget);
+            if (frames[index] && !states[index].unreadable)
+                await frames[index]
+                    .evaluate(waitForFrameChange, {
+                        revision: states[index].revision,
+                        timeout: delay,
+                    })
+                    .catch(() => page.waitForTimeout(delay));
+            else await page.waitForTimeout(delay);
+        }
     }
     throw new Halt(
         '页面尚未就绪',
@@ -119,7 +187,6 @@ export async function switchLanguage(page, language) {
         if ((await trigger.count()) !== 1) continue;
         for (let attempt = 0; attempt < 2; attempt++) {
             await trigger.hover();
-            await page.waitForTimeout(300);
             for (const label of wanted) {
                 const option = page.getByText(label, { exact: true }).filter({ visible: true });
                 try {

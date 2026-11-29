@@ -10,7 +10,7 @@ import { resolveNavigationMenu } from './replay-navigation.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { moduleRouteFor } from './project-config.mjs';
-import { CaseDirectories, slug } from './run-layout.mjs';
+import { CaseDirectories, slug, stepScreenshotOptions } from './run-layout.mjs';
 import { resolveUiAdapters } from './ui-adapters.mjs';
 import { replayEditorOperation } from './recorded-editor.mjs';
 import {
@@ -1809,6 +1809,7 @@ export class Engine {
         const caseDir = this.caseDirectories.for(Symbol(), c.id, c.title);
         result.evidence_dir = caseDir;
         await fs.mkdir(path.join(this.config.out, caseDir), { recursive: true });
+        let pendingScreenshotWrite;
         const capture = async (details) => {
             const evidence = {
                 sequence: result.evidence.length + 1,
@@ -1818,17 +1819,25 @@ export class Engine {
             result.evidence.push(evidence);
             if (this.config.replayLoginActive) return evidence.sequence;
             const label = { step: '步骤', assertion: '预期' }[evidence.phase] || evidence.phase;
-            // e.g. 03-预期2-失败.png: order, phase and outcome are visible in the folder listing.
+            // e.g. 03-预期2-失败.jpg: order, phase and outcome are visible in the folder listing.
             const outcome = evidence.status ? `-${slug(evidence.status, 8)}` : '';
-            const screenshot = `${caseDir}/${String(evidence.sequence).padStart(2, '0')}-${label}${evidence.index ?? ''}${outcome}.png`;
+            const screenshot = `${caseDir}/${String(evidence.sequence).padStart(2, '0')}-${label}${evidence.index ?? ''}${outcome}.jpg`;
+            const captureError = (error) => {
+                evidence.screenshot_error = `截图采集失败：${safeText(error?.message || String(error))}`;
+            };
             try {
                 evidence.url = safeUrl(this.page.url());
-                const file = path.join(this.config.out, screenshot);
-                await this.page.screenshot({ path: file, timeout: 5000 });
-                if (!(await fs.stat(file)).size) throw Error('截图文件为空');
-                evidence.screenshot = screenshot;
+                // Freeze this step's pixels before running the next action. Only disk I/O overlaps.
+                const pixels = await this.page.screenshot(stepScreenshotOptions);
+                if (!pixels.length) throw Error('截图文件为空');
+                await pendingScreenshotWrite;
+                pendingScreenshotWrite = fs
+                    .writeFile(path.join(this.config.out, screenshot), pixels)
+                    .then(() => {
+                        evidence.screenshot = screenshot;
+                    }, captureError);
             } catch (error) {
-                evidence.screenshot_error = `截图采集失败：${safeText(error?.message || String(error))}`;
+                captureError(error);
             }
             return evidence.sequence;
         };
@@ -2047,6 +2056,8 @@ export class Engine {
                     ...e.createResult,
                 });
             }
+        } finally {
+            await pendingScreenshotWrite;
         }
         if (this.config.replayLoginActive) throw Error('回放在手动登录期间中止');
         if (healthExpected.length) {
@@ -2111,7 +2122,10 @@ export class Engine {
         if (touchedPage && !this.config.replayLoginActive) {
             const screenshot = `${caseDir}/final.png`;
             try {
-                await this.page.screenshot({ path: path.join(this.config.out, screenshot) });
+                await this.page.screenshot({
+                    path: path.join(this.config.out, screenshot),
+                    scale: 'css',
+                });
                 result.screenshot = screenshot;
             } catch (error) {
                 result.screenshot_error = `截图采集失败：${safeText(error?.message || String(error))}`;

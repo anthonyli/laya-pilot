@@ -837,7 +837,7 @@ export async function target(
 }
 export async function settle(page, ms = 250) {
     await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(ms);
+    if (ms > 0) await page.waitForTimeout(ms);
     // Avoid networkidle: polling/WebSocket applications may never become idle.
     await page
         .locator('[aria-busy="true"]:visible,.ant-spin-spinning:visible,.el-loading-mask:visible')
