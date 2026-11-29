@@ -471,10 +471,12 @@ test(
         t.after(() => fs.rm(root, { recursive: true, force: true }));
         const { findRecordingAuth } = await import('../../scripts/lib/recording-auth.mjs');
         let expire = false;
+        const requests = [];
         const start = async (site) => {
             const server = http.createServer((req, res) => {
                 res.setHeader('Content-Type', 'text/html; charset=utf-8');
-                if (req.url === '/app') {
+                if (req.headers['sec-fetch-dest'] === 'document') requests.push(req.url);
+                if (req.url === '/app' || req.url === '/module') {
                     if (expire || !req.headers.cookie?.includes('session=' + site)) {
                         res.writeHead(302, { Location: '/login' }).end();
                         return;
@@ -526,12 +528,22 @@ test(
         await login(b, 'tester');
         const second = await findRecordingAuth(root, b, 'tester');
         assert.notEqual(first.authState, second.authState);
-        const reused = await record(a, {}, async (page) => {
+        requests.length = 0;
+        const reused = await record(new URL('/', a).href, {}, async (page) => {
             assert.equal(new URL(page.url()).pathname, '/app');
             assert.equal(await page.evaluate(() => sessionStorage.getItem('site')), 'first');
             await page.getByRole('tab').click();
             await page.getByRole('button', { name: '完成录制' }).click();
         });
+        assert.deepEqual(requests, ['/app']);
+        assert.deepEqual(reused.pages, [new URL('/app', a).href]);
+        requests.length = 0;
+        await record(new URL('/module', a).href, {}, async (page) => {
+            assert.equal(new URL(page.url()).pathname, '/module');
+            await page.getByRole('button', { name: '完成录制' }).click();
+        });
+        // The saved session is verified on the requested module itself, without the landing page.
+        assert.deepEqual(requests, ['/module']);
         assert.equal(new URL(reused.url).pathname, '/app');
         assert.equal(
             JSON.parse(generateRecordedCases(reused).cases[0].data).recordedScene.account,
@@ -582,6 +594,13 @@ test(
         await assert.rejects(findRecordingAuth(root, a), /多个账号/);
         assert.ok(await findRecordingAuth(root, a, 'second-user'));
         expire = true;
+        requests.length = 0;
+        const expired = await record(new URL('/', a).href, { user: 'tester' }, async (page) => {
+            assert.equal(new URL(page.url()).pathname, '/login');
+            await page.getByRole('button', { name: '完成录制' }).click();
+        });
+        assert.deepEqual(requests, ['/app', '/login']);
+        assert.deepEqual(expired.pages, [a]);
         await assert.rejects(
             exec(process.execPath, [...args, '--out', path.join(root, 'expired')], {
                 cwd: root,

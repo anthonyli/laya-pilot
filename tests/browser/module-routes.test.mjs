@@ -36,7 +36,7 @@ async function fixture(t) {
     return { url: 'http://127.0.0.1:' + server.address().port, visits };
 }
 
-test('public CLI replays a URL-free Excel case using a visible menu then a configured destination', async (t) => {
+test('public CLI clicks an unmapped menu and opens a mapped module address directly', async (t) => {
     const { url, visits } = await fixture(t);
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'laya-module-routes-'));
     t.after(() => fs.rm(cwd, { recursive: true, force: true }));
@@ -61,7 +61,6 @@ w.save("legacy.xlsx")
         path.join(cwd, 'routes.json'),
         JSON.stringify({
             moduleRoutes: {
-                订单列表: '/unused',
                 '财务管理 → 退款列表': '/refunds',
             },
         }),
@@ -108,7 +107,6 @@ w.save("legacy.xlsx")
         );
     }
     assert.ok(visits.indexOf('/refunds') > visits.indexOf('/orders'));
-    assert.ok(!visits.includes('/unused'));
 });
 
 test('a mapping does not replace failed assertions, disabled menus, or an unavailable destination', async (t) => {
@@ -143,4 +141,36 @@ test('a mapping does not replace failed assertions, disabled menus, or an unavai
     await assert.rejects(engine.step('进入退款列表'), { category: '菜单不可用' });
     assert.ok(!visits.includes('/refunds'));
     await assert.rejects(engine.step('进入未上线'), { category: '模块页面未到达' });
+});
+
+test('a mapped module opens its address without searching or expanding menus', async (t) => {
+    const { url, visits } = await fixture(t);
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const engine = new Engine(
+        page,
+        { choose: async () => ({ choice: '停止' }) },
+        {
+            url,
+            origins: [url],
+            moduleRoutes: resolveModuleRoutes({ '财务管理 → 退款列表': '/refunds' }, url),
+            maxSteps: 30,
+            pageTimeout: 2000,
+            assertTimeout: 50,
+            delay: 0,
+        },
+    );
+    await page.goto(url);
+    const started = Date.now();
+    await engine.step('进入「财务管理」 → 「退款列表」');
+    assert.equal(new URL(page.url()).pathname, '/refunds');
+    assert.ok(Date.now() - started < 1500, 'a direct entry must not wait for menu lookups');
+    const loads = visits.filter((v) => v === '/refunds').length;
+    await engine.step('进入「财务管理」 → 「退款列表」');
+    assert.equal(
+        visits.filter((v) => v === '/refunds').length,
+        loads,
+        'already on the module page',
+    );
 });

@@ -730,30 +730,38 @@ export class Engine {
         const snapshot = await observe(this.page);
         const actualLeaf = this.config.labels?.[leaf] || leaf;
         const candidates = snapshot.controls.filter((c) => norm(c.name) === norm(actualLeaf));
+        if (route) return this.enterModuleRoute(route, parts, candidates);
         let control;
-        for (const part of candidates.length === 1 ? [leaf] : parts) {
-            if (!route) {
-                control = await this.directClick(part, text);
-                continue;
-            }
-            const found = await this.chooseTarget(part, 'click', { requireMenu: true });
-            if (found) {
-                control = await this.clickTarget(found, text);
-                continue;
-            }
-            await this.navigate(route);
-            const failure = this.failures
-                .slice(this.navFailureStart)
-                .find((f) => f.resourceType === 'document' && f.path === new URL(route).pathname);
-            if (failure || this.page.url() !== route)
-                throw new Halt(
-                    '模块页面未到达',
-                    failure ? '模块页面 HTTP ' + failure.status : '页面已跳转到其它地址',
-                );
-            console.log('  菜单未找到，通过模块映射进入：' + parts.join(' → '));
-            return { action: 'module-route' };
-        }
+        for (const part of candidates.length === 1 ? [leaf] : parts)
+            control = await this.directClick(part, text);
         return { action: 'path', control };
+    }
+    // A configured module address is the entry. Searching menus first expands menus and then
+    // jumps anyway, which is slower and harder to follow in a visible replay.
+    async enterModuleRoute(route, parts, candidates) {
+        const label = parts.join(' → ');
+        // A visible but disabled menu is a permission signal. Do not bypass it with the address.
+        if (candidates.length && candidates.every((c) => c.disabled))
+            throw new Halt('菜单不可用', `菜单「${label}」已禁用，未通过模块地址绕过`);
+        await this.navigate(route);
+        const expected = new URL(route);
+        const failure = this.failures
+            .slice(this.navFailureStart)
+            .find((f) => f.resourceType === 'document' && f.path === expected.pathname);
+        const page = (address) => {
+            const url = new URL(address);
+            const hashRoute = /^#!?\//.test(url.hash) ? url.hash.split('?')[0] : '';
+            return url.origin + url.pathname.replace(/\/$/, '') + hashRoute;
+        };
+        if (failure || page(this.page.url()) !== page(route))
+            throw new Halt(
+                '模块页面未到达',
+                failure
+                    ? `模块地址 ${safeUrl(route)} 返回 HTTP ${failure.status}，请在用例设置中核对「${label}」的模块地址`
+                    : `打开 ${safeUrl(route)} 后停在 ${safeUrl(this.page.url())}，请在用例设置中核对「${label}」的模块地址`,
+            );
+        console.log('  通过模块地址进入：' + label);
+        return { action: 'module-route' };
     }
     async revealRowMenu(name) {
         if (!this.rowKey) return;

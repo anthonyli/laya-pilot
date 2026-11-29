@@ -100,6 +100,7 @@ async function recordExcel(url, output, options, channel, storageState) {
         authReset: options['auth-reset'],
         authCheck: options['auth-check'] || process.env.TEST_AUTH_CHECK,
         onAuth: (message) => console.log(message),
+        onReady: () => process.send?.({ type: 'recording-ready' }),
     });
     const recording = options['split-cases'] ? captured : parameterizeRecordedFields(captured);
     const spec = renderRecordingSpec(recording, options['browser-channel']);

@@ -238,6 +238,13 @@ export async function saveAuthState(context, page, config) {
     return true;
 }
 
+// Origin, path and hash route, ignoring query values and a trailing slash.
+export function pageRoute(address) {
+    const url = new URL(address);
+    const hashRoute = /^#!?\//.test(url.hash) ? url.hash.split('?')[0] : '';
+    return url.origin + url.pathname.replace(/\/$/, '') + hashRoute;
+}
+
 export async function ensureAuthentication(page, config, readSecret, chooseTarget, restored) {
     const { awaitReplayLogin, hasReplayLogin } = await import('./interactive-replay.mjs');
     if (hasReplayLogin(page)) {
@@ -254,6 +261,21 @@ export async function ensureAuthentication(page, config, readSecret, chooseTarge
     const loginEntry =
         !config.authState && /\/(?:login|signin|sign-in)\/?$/i.test(new URL(config.url).pathname);
     const passwordVisible = () => page.locator('input[type="password"]:visible').count();
+    // The saved marker was captured on the post-login landing page. When replay or recording
+    // starts on a module page instead, that marker may be absent (for example a collapsed menu
+    // link). Reaching the module page without a login form then proves the session.
+    // Evaluated on use: a login with saved credentials fills recordedLogin later.
+    const markerOptional = () => {
+        const login = config.recordedLogin;
+        return (
+            !!login?.landingUrl &&
+            config.authCheck === login.check &&
+            pageRoute(login.landingUrl) !== pageRoute(config.url)
+        );
+    };
+    const onLoginForm = () =>
+        !!config.recordedLogin?.loginUrl &&
+        pageRoute(page.url()) === pageRoute(config.recordedLogin.loginUrl);
     const check = async () => {
         if (await passwordVisible()) return false;
         const expected = new URL(config.url),
@@ -262,7 +284,8 @@ export async function ensureAuthentication(page, config, readSecret, chooseTarge
             return false;
         if (config.authCheck) {
             const marker = page.locator(config.authCheck);
-            return (await marker.count()) === 1 && (await marker.isVisible());
+            if ((await marker.count()) === 1 && (await marker.isVisible())) return true;
+            return markerOptional() && !onLoginForm();
         }
         return true;
     };
@@ -276,6 +299,14 @@ export async function ensureAuthentication(page, config, readSecret, chooseTarge
                 .locator('input[type="password"]:visible')
                 .first()
                 .waitFor({ timeout: config.pageTimeout }),
+            ...(markerOptional()
+                ? [
+                      waitForReady(page, { timeout: config.pageTimeout }).then(() =>
+                          // A rejected session usually redirects right after the first API reply.
+                          page.waitForTimeout(600),
+                      ),
+                  ]
+                : []),
         ]).catch(() => {});
     }
     if (restored && (await check())) return 'reused';
@@ -285,7 +316,14 @@ export async function ensureAuthentication(page, config, readSecret, chooseTarge
             ? await loadLoginCredentials(config.credentialRoot, config.url, account)
             : null;
     if (credentials?.landingUrl && credentials.check) {
-        config.url = credentials.landingUrl;
+        // Go straight to the requested module after login. Only a bare site address or the
+        // login form itself is replaced by the recorded landing page.
+        const target = pageRoute(config.url);
+        if (
+            target === new URL(config.url).origin ||
+            (credentials.loginUrl && target === pageRoute(credentials.loginUrl))
+        )
+            config.url = credentials.landingUrl;
         config.authCheck ||= credentials.check;
         config.recordedLogin ||= {
             loginUrl: credentials.loginUrl,
@@ -327,6 +365,7 @@ export async function ensureAuthentication(page, config, readSecret, chooseTarge
         !(await passwordVisible())
     )
         config.url = page.url();
+    const landedAt = page.url();
     if (page.url() !== config.url) await page.goto(config.url, { waitUntil: 'domcontentloaded' });
     await waitForReady(page, { timeout: config.pageTimeout });
     if (config.authCheck)
@@ -337,7 +376,8 @@ export async function ensureAuthentication(page, config, readSecret, chooseTarge
     if (submitted && config.credentialRoot) {
         await saveLoginCredentials(config.credentialRoot, config.url, submitted.account, {
             ...submitted,
-            landingUrl: page.url(),
+            // Keep the site's own landing page: the saved marker belongs to it.
+            landingUrl: credentials?.landingUrl || landedAt,
             ...(config.authCheck && { check: config.authCheck }),
         });
         config.authAccount = submitted.account;

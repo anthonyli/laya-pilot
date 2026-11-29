@@ -8,6 +8,7 @@ import {
     loadAuthState,
     restoreSessionStorage,
     ensureAuthentication,
+    pageRoute,
     saveAuthState,
 } from './auth-state.mjs';
 import { randomBytes } from 'node:crypto';
@@ -74,7 +75,7 @@ function installRecorder(
     treeNodePath,
     readNavigationIconClass,
 ) {
-    if (location.origin !== origin) return;
+    if (location.origin !== origin || globalThis[snapshotKey]) return;
     const actionControls =
         'button, a[href], input:not([type=hidden]), textarea, select, summary, [contenteditable=true], [role=button], [role=link], [role=tab], [role=checkbox], [role=radio], [role=switch], [role=menuitem], [role=option], [role=combobox]';
     const tableSelector = 'table, [role=table], [role=grid], [role=treegrid]';
@@ -1201,17 +1202,23 @@ export async function captureRecording({
         });
         if (saved) await restoreSessionStorage(context, saved, { authSessionStorage: true });
         let page = await context.newPage();
+        let useCurrentDocument = false;
         await validateUiAdapterSelectors(page, uiAdapters);
         if (saved) {
             const info = cached.info;
-            await page.goto(info.landingUrl, { waitUntil: 'domcontentloaded' });
+            // Open the requested module directly and verify the session there. Only a bare site
+            // address or the login form falls back to the recorded landing page.
+            const bareEntry =
+                entryUrl === address.origin + '/' || authRoute(entryUrl) === info.loginUrl;
+            const verifyAt = bareEntry ? info.landingUrl : entryUrl;
+            await page.goto(verifyAt, { waitUntil: 'domcontentloaded' });
             const valid = await ensureAuthentication(
                 page,
                 {
-                    url: info.landingUrl,
+                    url: verifyAt,
                     authCheck: info.check,
                     pageTimeout: 5000,
-                    credentialRoot: authRoot,
+                    // Recording starts with the user in control if the saved session has expired.
                     authAccount: cached.account,
                     authState: cached.authState,
                     recordedLogin: info,
@@ -1225,7 +1232,12 @@ export async function captureRecording({
                 () => false,
             );
             if (valid) {
-                if (authRoute(entryUrl) === info.loginUrl) entryUrl = info.landingUrl;
+                // A bare site address is an entry point. Revisiting it can restart the site's SSO flow.
+                if (entryUrl === address.origin + '/' || authRoute(entryUrl) === info.loginUrl)
+                    entryUrl = recordableUrl(page.url(), origin) || info.landingUrl;
+                // A redirect may add a query or trailing slash. The validated document is the entry.
+                if (pageRoute(page.url()) === pageRoute(entryUrl)) entryUrl = page.url();
+                useCurrentDocument = page.url() === entryUrl;
                 await saveAuthState(context, page, {
                     url,
                     authState: cached.authState,
@@ -1237,9 +1249,16 @@ export async function captureRecording({
                 onAuth('已验证并复用此站点的登录态。');
             } else {
                 saved = null;
-                await context.close();
-                context = await browser.newContext();
-                page = await context.newPage();
+                const current = recordableUrl(page.url(), origin);
+                if (current && authRoute(current) === info.loginUrl) {
+                    // The site already sent us to its login form. Keep this document for manual login.
+                    entryUrl = current;
+                    useCurrentDocument = true;
+                } else {
+                    await context.close();
+                    context = await browser.newContext();
+                    page = await context.newPage();
+                }
                 onAuth('此站点的登录态已失效，请在浏览器中重新登录。');
             }
         }
@@ -1484,20 +1503,75 @@ export async function captureRecording({
             cardTitleSelector: ui.cardTitle,
             selectMarkup: selectSelectors(ui),
         };
-        await context.addInitScript({
-            content: `(${installRecorder})(${JSON.stringify(recorderOptions)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass})`,
-        });
+        const recorderScript = `(${installRecorder})(${JSON.stringify(recorderOptions)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass})`;
+        await context.addInitScript({ content: recorderScript });
         const pages = [];
         page.on('framenavigated', (frame) => {
             if (ending || frame !== page.mainFrame()) return;
             const visited = recordableUrl(frame.url(), origin);
             if (visited && visited !== pages.at(-1)) pages.push(visited);
         });
-        await page.goto(entryUrl, { waitUntil: 'domcontentloaded' });
+        if (useCurrentDocument && page.url() === entryUrl) {
+            // Init scripts cover future documents. Attach to the validated document in place.
+            await page.evaluate(recorderScript);
+            const visited = recordableUrl(page.url(), origin);
+            if (visited && visited !== pages.at(-1)) pages.push(visited);
+        } else {
+            await page.goto(entryUrl, { waitUntil: 'domcontentloaded' });
+        }
         const initial = await readState();
         if (!initial) throw Error('页面跳转到录制地址之外，无法开始录制。');
         append({ kind: 'goto', url: entryUrl, before: null });
         active.after = initial;
+        // The recording opened on a login form. Once the user signs in, go straight to the
+        // requested module and start over: login steps belong to the saved session, not the case.
+        const loginForm = () =>
+            page
+                .locator(loginPasswordSelector)
+                .filter({ visible: true })
+                .count()
+                .catch(() => 0);
+        const requestedEntry = address.href;
+        const bareRequest = requestedEntry === origin + '/';
+        // Only a module request that the site redirected to its login form. Recording that starts
+        // on the login page itself keeps the login scene, which replay skips once authenticated.
+        let loginRoute =
+            pageRoute(page.url()) !== pageRoute(requestedEntry) && (await loginForm())
+                ? pageRoute(page.url())
+                : null;
+        let entering;
+        const enterAfterLogin = async () => {
+            const current = recordableUrl(page.url(), origin);
+            if (!current || pageRoute(current) === loginRoute || (await loginForm())) return;
+            loginRoute = null;
+            await persistLogin();
+            if (!bareRequest && pageRoute(current) !== pageRoute(requestedEntry))
+                await page.goto(requestedEntry, { waitUntil: 'domcontentloaded' });
+            // Restart synchronously: a click on the module page must land after this entry.
+            actions.splice(0);
+            pages.splice(0);
+            entryUrl = recordableUrl(page.url(), origin) || requestedEntry;
+            pages.push(entryUrl);
+            append({ kind: 'goto', url: entryUrl, before: null });
+            const entry = active;
+            entry.after = (await readState()) ?? entry.after;
+            onAuth(
+                bareRequest
+                    ? '登录完成，从当前页面开始录制。'
+                    : '登录完成，已进入主模块，开始录制。',
+            );
+        };
+        const loginWatch =
+            loginRoute &&
+            setInterval(() => {
+                if (!loginRoute || entering || ending || page.isClosed()) return;
+                entering = enterAfterLogin()
+                    .catch(() => {})
+                    .finally(() => {
+                        entering = undefined;
+                        if (!loginRoute) clearInterval(loginWatch);
+                    });
+            }, 400);
         page.on('framenavigated', (frame) => {
             if (frame !== page.mainFrame() || ending) return;
             const url = recordableUrl(frame.url(), origin);
@@ -1528,6 +1602,8 @@ export async function captureRecording({
         });
         await onReady?.(page);
         await stopped;
+        clearInterval(loginWatch);
+        await entering;
         await job;
         // Promote an anonymous icon only when the user's very next click follows a newly
         // revealed link. A CSS match on its own says nothing about what the click did.
