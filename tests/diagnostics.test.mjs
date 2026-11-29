@@ -107,3 +107,62 @@ test('navigation-cancelled requests are recorded without turning a passing case 
     assert.equal(events[0].kind, 'requestcancelled');
     assert.equal(severeEvent(events), undefined);
 });
+
+test('closing a case waits for its in-flight API responses up to the assertion deadline', async () => {
+    const context = new EventEmitter();
+    context.pages = () => [];
+    const log = new BrowserDiagnostics(context);
+    const request = {
+        resourceType: () => 'fetch',
+        method: () => 'GET',
+        url: () => 'https://example.test/api/data',
+    };
+    const response = { request: () => request, status: () => 200 };
+    log.begin('slow response');
+    context.emit('request', request);
+    const first = log.active;
+    const closing = log.end({ responseTimeout: 2000 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(log.active, first);
+    context.emit('response', response);
+    await closing;
+    assert.equal(first.apiResponses, 1);
+
+    log.begin('response timeout');
+    context.emit('request', request);
+    const second = log.active;
+    await log.end({ responseTimeout: 10 });
+    assert.equal(second.apiResponses, 0);
+    log.begin('next case');
+    context.emit('response', response);
+    assert.equal(log.active.apiResponses, 0);
+    await log.end();
+});
+
+test('unfinished polling is recognized only after the same read succeeded in this case', async () => {
+    const context = new EventEmitter();
+    context.pages = () => [];
+    const log = new BrowserDiagnostics(context);
+    const request = (method, url) => ({
+        resourceType: () => 'fetch',
+        method: () => method,
+        url: () => url,
+    });
+    const poll = 'https://example.test/api/records?page=1';
+    log.begin('records');
+    const first = request('GET', poll);
+    context.emit('request', first);
+    context.emit('response', { request: () => first, status: () => 200 });
+    context.emit('request', request('GET', poll));
+    context.emit('request', request('GET', poll.replace('page=1', 'page=2')));
+    context.emit('request', request('POST', poll));
+    const completed = log.active;
+    await log.end();
+    assert.equal(completed.unfinished, 3);
+    assert.equal(completed.unfinishedRepeatReads, 1);
+    log.begin('next');
+    context.emit('request', request('GET', poll));
+    const next = log.active;
+    await log.end();
+    assert.equal(next.unfinishedRepeatReads, 0);
+});

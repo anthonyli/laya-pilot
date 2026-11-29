@@ -86,6 +86,11 @@ export function safeText(value, limit = 500) {
         .slice(0, limit);
 }
 
+function readKey(request) {
+    const method = request.method();
+    return ['GET', 'HEAD'].includes(method) ? `${method} ${request.url()}` : null;
+}
+
 export class BrowserDiagnostics {
     constructor(context, { checkBusinessResponses = false, paused = () => false } = {}) {
         this.active = null;
@@ -93,8 +98,14 @@ export class BrowserDiagnostics {
         this.paused = paused;
         context.on('request', (request) => {
             if (this.active && !paused()) {
-                this.requests.set(request, { owner: this.active, step: this.active.step });
-                if (['xhr', 'fetch'].includes(request.resourceType())) this.active.apiRequests++;
+                const attribution = { owner: this.active, step: this.active.step };
+                this.requests.set(request, attribution);
+                if (['xhr', 'fetch'].includes(request.resourceType())) {
+                    attribution.readKey = readKey(request);
+                    attribution.repeatRead = this.active.completedReads.has(attribution.readKey);
+                    this.active.apiRequests++;
+                    this.active.inFlight.add(request);
+                }
             }
         });
         context.on('response', (response) => {
@@ -105,8 +116,11 @@ export class BrowserDiagnostics {
             const attribution = this.requests.get(request);
             if (!attribution || attribution.owner !== this.active) return;
             const owner = this.active;
+            this.finishRequest(request);
             if (['xhr', 'fetch'].includes(kind) && status >= 200 && status < 400) {
                 owner.apiResponses++;
+                if (attribution.readKey && status < 300)
+                    owner.completedReads.add(attribution.readKey);
                 if (
                     checkBusinessResponses &&
                     /json/i.test(response.headers()['content-type'] || '') &&
@@ -165,6 +179,7 @@ export class BrowserDiagnostics {
             if (!['xhr', 'fetch', 'document'].includes(request.resourceType())) return;
             const attribution = this.requests.get(request);
             if (!attribution || attribution.owner !== this.active) return;
+            this.finishRequest(request);
             const detail = safeText(request.failure()?.errorText || '请求未完成', 200);
             this.add({
                 kind: /ERR_ABORTED|NS_BINDING_ABORTED/i.test(detail)
@@ -203,17 +218,46 @@ export class BrowserDiagnostics {
         owner.events.push(saved);
         return saved;
     }
-    begin(id) {
+    /** `carry` hands over what the startup navigation observed when the case reuses that page. */
+    begin(id, carry = null) {
         if (this.active) throw Error('上一条用例的错误收集尚未结束');
-        this.active = { id, events: [], pending: [], step: null, apiRequests: 0, apiResponses: 0 };
+        this.active = {
+            id,
+            events: [...(carry?.events ?? [])],
+            pending: [],
+            step: null,
+            apiRequests: carry?.apiRequests ?? 0,
+            apiResponses: carry?.apiResponses ?? 0,
+            inFlight: new Set(),
+            completedReads: new Set(),
+        };
+    }
+    finishRequest(request) {
+        const owner = this.active;
+        if (owner.inFlight.delete(request) && owner.inFlight.size === 0) owner.onDrained?.();
     }
     setStep(step) {
         if (this.active) this.active.step = step ? { ...step } : null;
     }
-    async end() {
+    async end({ responseTimeout = 0 } = {}) {
         const owner = this.active;
-        this.active = null;
         if (!owner) return [];
+        if (responseTimeout > 0 && owner.inFlight.size) {
+            let timer;
+            await new Promise((resolve) => {
+                owner.onDrained = resolve;
+                timer = setTimeout(resolve, responseTimeout);
+            });
+            clearTimeout(timer);
+            delete owner.onDrained;
+        }
+        this.active = null;
+        owner.unfinished = owner.inFlight.size;
+        owner.unfinishedRepeatReads = [...owner.inFlight].filter(
+            (request) => this.requests.get(request).repeatRead,
+        ).length;
+        owner.completedReads.clear();
+        owner.inFlight.clear();
         await Promise.allSettled(owner.pending);
         return owner.events;
     }

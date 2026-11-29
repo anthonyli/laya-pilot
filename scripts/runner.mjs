@@ -188,7 +188,7 @@ async function report(results, laya, source, warnings) {
     await fs.writeFile(path.join(config.out, RUN_FILES.results), JSON.stringify(summary, null, 2));
     await writeCaseWorkbook(config.out, summary, config.python);
     const clean = (s) => String(s).replace(/[|\n\r]/g, ' ');
-    let md = `# 通用版执行结果\n\n输入：${path.basename(config.excel)}；可见浏览器：${!config.headless}；推理来源：${config.provider}。\n\n${Object.entries(
+    let md = `# 回放结果\n\n用例文件：${path.basename(config.excel)}；浏览器：${config.headless ? '无头' : '可见'}；模型：${config.provider === 'local' ? '本地模型' : '模型 API'}。\n\n${Object.entries(
         counts,
     )
         .map(([k, v]) => k + ' ' + v)
@@ -206,7 +206,7 @@ async function report(results, laya, source, warnings) {
         for (const r of results)
             for (const event of r.browser_events || [])
                 md += `\n- ${clean(r.id)}${event.step ? ` 第 ${event.step.index} 步` : ''} ${clean(eventLabel(event))}\n`;
-        md += `\n本次 Laya 模型实际调用 ${summary.metrics.model_calls} 次，缓存命中 ${summary.metrics.cache_hits} 次。\n`;
+        md += `\n本次模型调用 ${summary.metrics.model_calls} 次，缓存命中 ${summary.metrics.cache_hits} 次。\n`;
     }
     md +=
         '\n## 步骤与断言证据\n\n每张图是对应步骤或断言结束时的页面快照；动作完成不等于业务断言通过。未完成步骤的图仅表示停止现场。\n';
@@ -474,10 +474,9 @@ async function main() {
     if (!['auto', 'generic'].includes(arg('--engine', 'auto')))
         throw Error('公开版只支持通用引擎；--engine 可选 auto 或 generic');
     console.log(
-        '执行方案：generic；' +
-            (config.allowWrite ? '已启用写入' : '只读模式，不创建测试数据') +
-            '；推理来源：' +
-            config.provider,
+        (config.allowWrite ? '已允许写入业务数据' : '只读回放，不创建测试数据') +
+            '；模型：' +
+            (config.provider === 'local' ? '本地模型' : '模型 API'),
     );
     if (config.language === 'auto')
         config.language = selected.some((c) => /[\u4e00-\u9fff]/.test(c.steps)) ? 'zh-CN' : 'en';
@@ -535,6 +534,8 @@ async function main() {
             paused: () => config.replayLoginActive,
         }),
     );
+    // Observe the startup page like a case does, so the first case can reuse it without a reload.
+    engine.diagnostics.begin('startup');
     await engine.navigate(config.url);
     const authStatus = await ensureAuthentication(
         page,
@@ -565,6 +566,12 @@ async function main() {
         if (!businessEntryFor(0)?.resetAtEntry || (entry && !config.moduleRoutes.size))
             await engine.navigate(config.url);
     }
+    const startupOwner = engine.diagnostics.active;
+    await engine.diagnostics.end({ responseTimeout: 1500 });
+    // A restored session never typed credentials, so the startup page is clean business evidence.
+    const startup = ['reused', 'not-required'].includes(authStatus)
+        ? { owner: startupOwner, url: page.url() }
+        : null;
     await waitModelWarmup(modelWarmup);
     // Traces start per case, after login: never record login/password entry.
     const traces = new CaseTraces(context, config.out);
@@ -623,6 +630,8 @@ async function main() {
                 { ...c, url: startUrl },
                 {
                     continueRecording: followsPrevious,
+                    // The first case opens on the page startup just loaded and verified.
+                    startup: index === 0 && startup?.url === page.url() ? startup.owner : null,
                     businessEntry: businessEntryFor(index),
                     useRecordedStepCount: Boolean(scene?.kind) && !flag('--max-steps'),
                 },

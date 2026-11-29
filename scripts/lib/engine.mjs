@@ -90,31 +90,76 @@ function healthAssertion(text, health, completed, pageObserved) {
         browser: ['pageerror', 'console', 'crash'],
         api: ['http', 'requestfailed', 'api-body'],
     }[kind];
-    const events = health?.events.filter((event) => matching.includes(event.kind)) ?? [];
-    if (events.length)
-        return { text, kind, status: '失败', reason: events.map(eventLabel).join('；') };
+    const matched = health?.events.filter((event) => matching.includes(event.kind)) ?? [];
+    // A successful read that reports an empty result is a normal state, not an API failure.
+    const emptyReads = matched.filter(emptyReadResponse);
+    for (const event of emptyReads) event.severity = 'info';
+    const events = matched.filter((event) => !emptyReads.includes(event));
+    if (events.length) return { text, kind, status: '失败', reason: countedLabels(events) };
     if (!health || !completed || (kind === 'page' && !pageObserved))
         return { text, kind, status: '未验证', reason: '未完成该项观察。' };
     if (health.truncated)
         return { text, kind, status: '未验证', reason: '错误事件已达到采集上限。' };
     if (text === OPTIONAL_API_EXPECTATION && !health.apiRequests)
         return { text, kind, status: '通过', reason: '本轮没有业务接口请求，未观察到请求失败。' };
-    if (kind === 'api' && (!health.apiRequests || health.apiResponses < health.apiRequests))
+    // An unfinished repeat of a successful read can be background polling. A pending
+    // write or first read has no outcome that another successful response can prove.
+    const open = kind === 'api' ? health.unfinished || 0 : 0;
+    if (
+        kind === 'api' &&
+        (!health.apiRequests ||
+            !health.apiResponses ||
+            health.apiResponses + (health.unfinishedRepeatReads || 0) < health.apiRequests)
+    )
         return {
             text,
             kind,
             status: '未验证',
-            reason: health.apiRequests ? '有接口请求未观察到成功响应。' : '本轮未观察到接口请求。',
+            reason: open
+                ? `用例结束时仍有 ${open} 条接口请求在进行，尚未观察到本轮操作所需的成功响应。`
+                : health.apiRequests
+                  ? '有接口请求未观察到成功响应。'
+                  : '本轮未观察到接口请求。',
         };
+    const empty = emptyReads.length
+        ? `另有读取接口返回无数据，不视为失败：${countedLabels(emptyReads)}`
+        : '';
     return {
         text,
         kind,
         status: '通过',
         reason:
             kind === 'api'
-                ? `观察到 ${health.apiResponses} 条成功响应，未发现请求错误。`
+                ? `观察到 ${health.apiResponses} 条成功响应，未发现请求错误。${
+                      open ? `${open} 条请求在用例结束时仍在进行，未计入。` : ''
+                  }${empty}`
                 : '在已执行步骤中未检测到此类错误。',
     };
+}
+
+const emptyReadMessage =
+    /^(?:\d+\s*[:：]?\s*)?(?:no data|no records?|empty|data not found|暂无数据|无数据|没有数据|数据为空)$/i;
+const accessProblem =
+    /^(?:401|403|5\d\d)(?:\d{3})?\b|登录|未授权|无权限|unauthori[sz]ed|unauthenticated|forbidden|denied|(?:token|session)\s+(?:has\s+)?expired/i;
+function emptyReadResponse(event) {
+    const detail = String(event.detail || '').trim();
+    return (
+        event.kind === 'api-body' &&
+        ['GET', 'HEAD'].includes(event.method) &&
+        event.status >= 200 &&
+        event.status < 300 &&
+        !accessProblem.test(detail) &&
+        emptyReadMessage.test(detail)
+    );
+}
+// The same polling request can fail many times. Report it once with a count.
+function countedLabels(events) {
+    const counts = new Map();
+    for (const event of events) {
+        const label = eventLabel(event);
+        counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return [...counts].map(([label, n]) => (n > 1 ? `${label}（${n} 次）` : label)).join('；');
 }
 
 // Shared by the wait and the final assertion. Native tables use tbody rows;
@@ -862,7 +907,9 @@ export class Engine {
         const u = new URL(url, this.config.url);
         if (!['http:', 'https:'].includes(u.protocol) || !this.config.origins.includes(u.origin))
             throw new Halt('目标地址超出测试范围', '步骤网址必须属于本次测试站点');
-        const changed = force || this.page.url() !== u.href;
+        const reuse = this.pristine && this.page.url() === u.href;
+        this.pristine = false;
+        const changed = !reuse && (force || this.page.url() !== u.href);
         if (changed) {
             this.navFailureStart = this.failures.length;
             this.navigationCount++;
@@ -1782,8 +1829,15 @@ export class Engine {
     }
     async runCase(
         c,
-        { continueRecording = false, useRecordedStepCount = false, businessEntry } = {},
+        {
+            continueRecording = false,
+            useRecordedStepCount = false,
+            businessEntry,
+            startup = null,
+        } = {},
     ) {
+        // Skip one reload of the page startup already opened; its observations carry over.
+        this.pristine = !!startup;
         this.current = c;
         this.actions = 0;
         this.caseStepLimit = useRecordedStepCount
@@ -1886,7 +1940,7 @@ export class Engine {
             if (!steps.length || !expected.length)
                 throw new Halt('用例内容缺失', '需要明确的操作步骤和预期结果');
             healthExpected = expected.filter((text) => healthAssertions.has(text));
-            if (healthExpected.length) this.diagnostics?.begin(c.id);
+            if (healthExpected.length) this.diagnostics?.begin(c.id, startup);
             touchedPage = true;
             const canEnterDirectly =
                 businessEntry &&
@@ -2071,7 +2125,17 @@ export class Engine {
         if (healthExpected.length) {
             const monitored = this.diagnostics?.active;
             if (monitored && completed) await this.page.waitForTimeout(150).catch(() => {});
-            if (monitored) result.browser_events = await this.diagnostics.end();
+            if (monitored) {
+                const checkResponses =
+                    completed &&
+                    healthExpected.some((text) => healthAssertions.get(text) === 'api');
+                // Bounded: a polling or long-lived request must not add seconds to every case.
+                result.browser_events = await this.diagnostics.end({
+                    responseTimeout: checkResponses
+                        ? Math.min(1500, this.config.assertTimeout ?? 1500)
+                        : 0,
+                });
+            }
             result.health_checks = healthExpected.map((text) =>
                 healthAssertion(text, monitored, completed, pageObserved),
             );
@@ -2157,6 +2221,7 @@ export class Engine {
         }
         await Promise.all([...this.fieldMatches.values()].map((field) => field.handle.dispose()));
         this.fieldMatches.clear();
+        this.pristine = false;
         result.duration_ms = Math.round(performance.now() - started);
         return result;
     }

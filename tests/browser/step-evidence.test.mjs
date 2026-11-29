@@ -104,11 +104,63 @@ function caseInput(url, changes = {}) {
     };
 }
 
+test('a successful empty read does not prove that a pending write succeeded', async () => {
+    const content = `<meta charset="utf-8"><button onclick="run()">运行</button>
+        <script>async function run() {
+            await fetch('/config');
+            await fetch('/commit', {method: 'POST'});
+        }</script>`;
+    await fixture(async (out, url) => {
+        const browser = await chromium.launch();
+        try {
+            const page = await browser.newPage();
+            await page.route('**/config', (route) =>
+                route.fulfill({ json: { code: 400001, msg: 'No data' } }),
+            );
+            let pendingWrite;
+            await page.route('**/commit', (route) => {
+                pendingWrite = route;
+            });
+            const engine = new Engine(
+                page,
+                model,
+                {
+                    out,
+                    url,
+                    origins: [url],
+                    data: {},
+                    runId: 'late-write',
+                    maxSteps: 5,
+                    assertTimeout: 150,
+                    delay: 0,
+                },
+                new BrowserDiagnostics(page.context(), { checkBusinessResponses: true }),
+            );
+            const result = await engine.runCase(
+                caseInput(url, {
+                    steps: '点击「运行」按钮',
+                    expected: HEALTH_EXPECTATIONS.api,
+                }),
+            );
+            assert.ok(pendingWrite);
+            await pendingWrite.fulfill({ status: 500 });
+            assert.equal(
+                result.browser_events.find((e) => e.kind === 'api-body')?.severity,
+                'info',
+            );
+            assert.equal(result.health_checks[0].status, '未验证');
+            assert.equal(result.status, '部分验证');
+        } finally {
+            await browser.close();
+        }
+    }, content);
+});
+
 test('step and assertion screenshots precede later actions and retain original identity', async () => {
     await fixture(async (out, url) => {
         const browser = await chromium.launch({ headless: true });
         try {
-            const page = await browser.newPage();
+            const page = await browser.newPage({ deviceScaleFactor: 2 });
             const engine = new Engine(page, model, {
                 out,
                 url,

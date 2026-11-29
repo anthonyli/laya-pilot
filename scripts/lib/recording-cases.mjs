@@ -715,8 +715,9 @@ export function assessNavigationHealth(c, result) {
     const events = (result.browser_events || []).filter((event) =>
         ['api-body', 'http', 'requestfailed'].includes(event.kind),
     );
-    if (!events.length && !(check.status === '未验证' && check.reason === '本轮未观察到接口请求。'))
-        return;
+    if (check.status === '未验证') {
+        if (check.reason !== '本轮未观察到接口请求。') return;
+    } else if (!events.length) return;
     if (
         !events.every(
             (event) =>
