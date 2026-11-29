@@ -99,6 +99,7 @@ export async function inspectLooseRequired(page) {
             };
             const text = (e) => (e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
             const labelOf = (e) => {
+                if (e.labels?.length) return [...e.labels].map(text).join(' ').trim();
                 let n = e.previousElementSibling;
                 while (n) {
                     if (/^label$/i.test(n.tagName)) return text(n);
@@ -162,6 +163,7 @@ export async function looseInputRef(page, { label, placeholder, index }) {
             };
             const text = (e) => (e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
             const labelOf = (e) => {
+                if (e.labels?.length) return [...e.labels].map(text).join(' ').trim();
                 let n = e.previousElementSibling;
                 while (n) {
                     if (/^label$/i.test(n.tagName)) return text(n);
@@ -229,6 +231,7 @@ export async function formErrors(page) {
             if (!root) return { open: false, labels: [], messages: [] };
             const text = (e) => (e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
             const labelOf = (e) => {
+                if (e.labels?.length) return [...e.labels].map(text).join(' ').trim();
                 const label = e.previousElementSibling;
                 return label?.tagName.toLowerCase() === 'label' ? text(label) : '';
             };
@@ -288,77 +291,90 @@ export async function formErrors(page) {
     );
 }
 
-export async function visibleOptions(page) {
+export async function visibleOptions(page, controlledIds) {
     const nonce = randomBytes(4).toString('hex');
-    return page.evaluate((nonce) => {
-        const visible = (e) => {
-            const r = e.getBoundingClientRect(),
-                s = getComputedStyle(e);
-            return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
-        };
-        const hittable = (e) => {
-            const r = e.getBoundingClientRect(),
-                x = Math.max(0, Math.min(innerWidth - 1, r.left + r.width / 2)),
-                y = Math.max(0, Math.min(innerHeight - 1, r.top + r.height / 2));
-            const top = document.elementFromPoint(x, y);
-            return top && (e.contains(top) || top.contains(e));
-        };
-        const text = (e) => (e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
-        const overlays = [
-            ...document.querySelectorAll(
-                '[role="listbox"],[role="tree"],[role="menu"],.ant-select-dropdown,.tntd-select-dropdown,.tntd-rc-select-dropdown,.virtual-tree-options,.el-select-dropdown',
-            ),
-        ].filter((e) => visible(e) && hittable(e));
-        const roots = overlays.filter(
-            (e) => !overlays.some((other) => other !== e && other.contains(e)),
-        );
-        const selectors =
-            '[role="option"],[role="treeitem"],[role="menuitemcheckbox"],[role="menuitem"],.ant-select-dropdown-menu-item,.el-select-dropdown__item,.tntd-virtual-tree-item,.virtual-tree-options span,.virtual-tree-options li';
-        const entries = [];
-        for (const root of roots)
-            for (const e of root.querySelectorAll(selectors)) {
-                if (
-                    !visible(e) ||
-                    !hittable(e) ||
-                    e.matches(
-                        '[aria-disabled="true"],.disabled,.ant-select-dropdown-menu-item-disabled',
+    return page.evaluate(
+        ({ nonce, controlledIds }) => {
+            const visible = (e) => {
+                const r = e.getBoundingClientRect(),
+                    s = getComputedStyle(e);
+                return (
+                    r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'
+                );
+            };
+            const hittable = (e) => {
+                const r = e.getBoundingClientRect(),
+                    x = Math.max(0, Math.min(innerWidth - 1, r.left + r.width / 2)),
+                    y = Math.max(0, Math.min(innerHeight - 1, r.top + r.height / 2));
+                const top = document.elementFromPoint(x, y);
+                return top && (e.contains(top) || top.contains(e));
+            };
+            const text = (e) => (e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
+            const overlays = [
+                ...document.querySelectorAll(
+                    '[role="listbox"],[role="tree"],[role="menu"],.ant-select-dropdown,.tntd-select-dropdown,.tntd-rc-select-dropdown,.virtual-tree-options,.el-select-dropdown',
+                ),
+            ].filter((e) => visible(e) && hittable(e));
+            const ids = controlledIds?.trim().split(/\s+/).filter(Boolean) || [];
+            const owned = ids.map((id) => document.getElementById(id)).filter(Boolean);
+            const candidates = ids.length
+                ? overlays.filter((el) => owned.some((root) => root.contains(el)))
+                : overlays;
+            const roots = candidates.filter(
+                (e) => !candidates.some((other) => other !== e && other.contains(e)),
+            );
+            const selectors =
+                '[role="option"],[role="treeitem"],[role="menuitemcheckbox"],[role="menuitem"],.ant-select-dropdown-menu-item,.el-select-dropdown__item,.tntd-virtual-tree-item,.virtual-tree-options span,.virtual-tree-options li';
+            const entries = [];
+            for (const root of roots)
+                for (const e of root.querySelectorAll(selectors)) {
+                    if (
+                        !visible(e) ||
+                        !hittable(e) ||
+                        e.matches(
+                            '[aria-disabled="true"],.disabled,.ant-select-dropdown-menu-item-disabled',
+                        )
                     )
-                )
-                    continue;
-                if (e.closest('.tntd-virtual-tree-item') && !e.matches('.tntd-virtual-tree-item'))
-                    continue;
-                const name = e.matches('.tntd-virtual-tree-item')
-                    ? text(
-                          e.querySelector('.tntd-ellipsis') ||
-                              e.querySelector('.tntd-virtual-tree-title'),
-                      )
-                    : text(e);
-                if (!name || name.length > 90) continue;
-                const target = e.matches('.tntd-virtual-tree-item')
-                    ? e.querySelector('.tntd-virtual-tree-title') || e
-                    : e;
-                const ref = nonce + '-' + entries.length;
-                target.setAttribute('data-laya-option-ref', ref);
-                entries.push({
-                    ref,
-                    name,
-                    role: e.getAttribute('role') || '',
-                    treeItem: e.matches('.tntd-virtual-tree-item'),
-                    branch: !!e.querySelector('.tntd-virtual-tree-item-expand-icon i'),
-                    expandable:
-                        e.getAttribute('aria-expanded') === 'false' ||
-                        !!e.querySelector('[aria-expanded="false"]'),
-                    numeric:
-                        !!e.querySelector(
-                            '[data-icon="float"],[data-icon="integer"],[data-icon="number"]',
-                        ) ||
-                        !!e.closest(
-                            '[data-icon="float"],[data-icon="integer"],[data-icon="number"]',
-                        ),
-                });
-            }
-        return entries.slice(0, 100);
-    }, nonce);
+                        continue;
+                    if (
+                        e.closest('.tntd-virtual-tree-item') &&
+                        !e.matches('.tntd-virtual-tree-item')
+                    )
+                        continue;
+                    const name = e.matches('.tntd-virtual-tree-item')
+                        ? text(
+                              e.querySelector('.tntd-ellipsis') ||
+                                  e.querySelector('.tntd-virtual-tree-title'),
+                          )
+                        : text(e);
+                    if (!name || name.length > 90) continue;
+                    const target = e.matches('.tntd-virtual-tree-item')
+                        ? e.querySelector('.tntd-virtual-tree-title') || e
+                        : e;
+                    const ref = nonce + '-' + entries.length;
+                    target.setAttribute('data-laya-option-ref', ref);
+                    entries.push({
+                        ref,
+                        name,
+                        role: e.getAttribute('role') || '',
+                        treeItem: e.matches('.tntd-virtual-tree-item'),
+                        branch: !!e.querySelector('.tntd-virtual-tree-item-expand-icon i'),
+                        expandable:
+                            e.getAttribute('aria-expanded') === 'false' ||
+                            !!e.querySelector('[aria-expanded="false"]'),
+                        numeric:
+                            !!e.querySelector(
+                                '[data-icon="float"],[data-icon="integer"],[data-icon="number"]',
+                            ) ||
+                            !!e.closest(
+                                '[data-icon="float"],[data-icon="integer"],[data-icon="number"]',
+                            ),
+                    });
+                }
+            return entries.slice(0, 100);
+        },
+        { nonce, controlledIds },
+    );
 }
 
 export function generatedInputValue(label, placeholder, role, token, index = 0) {

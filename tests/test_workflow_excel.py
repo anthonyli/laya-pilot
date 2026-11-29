@@ -101,6 +101,15 @@ class WorkbookTests(unittest.TestCase):
             )
             self.assertEqual(excel.read({'path': source})['cases'][0]['steps'][0], step)
             self.assertIn('选择日期', excel.step_text(step))
+            book = excel.load_workbook(source)
+            book['生成用例']['I2'] = '修改后的步骤'
+            book['生成用例']['J2'] = '修改后的预期'
+            book.save(source)
+            book.close()
+            before = Path(source).read_bytes()
+            with self.assertRaisesRegex(ValueError, '变更列：测试步骤、预期结果'):
+                excel.read({'path': source})
+            self.assertEqual(Path(source).read_bytes(), before)
 
     def test_disabled_assertion_and_retry_report_roundtrip(self):
         with tempfile.TemporaryDirectory(prefix='laya-excel-') as directory:

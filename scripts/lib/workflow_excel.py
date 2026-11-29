@@ -55,8 +55,11 @@ def cell_text(value):
     return '' if value is None else str(value)
 
 
+VISIBLE_COLUMNS = (1, 4, 8, 9, 10)
+
+
 def visible_fields(sheet, row):
-    return [cell_text(sheet.cell(row, col).value) for col in (1, 4, 8, 9, 10)]
+    return [cell_text(sheet.cell(row, col).value) for col in VISIBLE_COLUMNS]
 
 
 def digest(fields):
@@ -150,6 +153,39 @@ def load_template(path):
     return source, sheet
 
 
+def case_values(case, index, module):
+    uses_owned_record = case['operation'] in ('create', 'search', 'view', 'edit', 'delete')
+    precondition = (
+        '已登录并进入目标模块；使用本轮唯一命名的独立测试记录'
+        if uses_owned_record
+        else '已登录并进入目标模块'
+    )
+    remark = (
+        '生成时已执行并验证；执行模式将使用新的独立测试记录'
+        if uses_owned_record
+        else '生成时已执行并验证；执行模式将重新检查页面，不创建记录'
+    )
+    return [
+        f'{index - 1:03d}',
+        module,
+        module,
+        f'{module} - {case.get("title") or TITLES[case["operation"]]}',
+        '中',
+        '正案例',
+        '功能',
+        precondition,
+        '\n'.join(f'{n}、{step_text(step)}' for n, step in enumerate(case['steps'], 1)),
+        expected_text(case),
+        None,
+        None,
+        '未执行',
+        '自动生成',
+        None,
+        remark,
+        None,
+    ]
+
+
 def write(payload):
     file = payload['file']
     # 失败原因常含 ANSI 转义序列（\u001b[2m 等）与其它控制字符，openpyxl 会抛
@@ -192,36 +228,7 @@ def write(payload):
     meta.append(['id', 'visible_sha256', 'case_json'])
     module = Path(file['moduleUrl'].split('?')[0].rstrip('/')).name or '目标页面'
     for index, case in enumerate(file['cases'], 2):
-        uses_owned_record = case['operation'] in ('create', 'search', 'view', 'edit', 'delete')
-        precondition = (
-            '已登录并进入目标模块；使用本轮唯一命名的独立测试记录'
-            if uses_owned_record
-            else '已登录并进入目标模块'
-        )
-        remark = (
-            '生成时已执行并验证；执行模式将使用新的独立测试记录'
-            if uses_owned_record
-            else '生成时已执行并验证；执行模式将重新检查页面，不创建记录'
-        )
-        values = [
-            f'{index - 1:03d}',
-            module,
-            module,
-            f'{module} - {case.get("title") or TITLES[case["operation"]]}',
-            '中',
-            '正案例',
-            '功能',
-            precondition,
-            '\n'.join(f'{n}、{step_text(step)}' for n, step in enumerate(case['steps'], 1)),
-            expected_text(case),
-            None,
-            None,
-            '未执行',
-            '自动生成',
-            None,
-            remark,
-            None,
-        ]
+        values = case_values(case, index, module)
         values = [clean(v) for v in values]
         for col, value in enumerate(values, 1):
             dest = sheet.cell(index, col, value)
@@ -289,9 +296,20 @@ def read(payload):
     for row in range(3, last_plan_row + 1):
         case_id, saved_hash, recipe = [meta.cell(row, col).value for col in (1, 2, 3)]
         visible_row = row - 1
-        if digest(visible_fields(sheet, visible_row)) != saved_hash:
+        fields = visible_fields(sheet, visible_row)
+        if digest(fields) != saved_hash:
+            module = Path(header['moduleUrl'].split('?')[0].rstrip('/')).name or '目标页面'
+            original = case_values(json.loads(recipe), visible_row, module)
+            baseline = [cell_text(original[col - 1]) for col in VISIBLE_COLUMNS]
+            changed = '无法核实原始列'
+            if digest(baseline) == saved_hash:
+                changed = '变更列：' + '、'.join(
+                    HEADERS[col - 1]
+                    for col, old, new in zip(VISIBLE_COLUMNS, baseline, fields)
+                    if old != new
+                )
             raise ValueError(
-                f'工作表「{sheet.title}」第{visible_row}行可见用例已修改，与隐藏回放步骤不一致，请重新生成或校对后再执行'
+                f'工作表「{sheet.title}」第{visible_row}行可见用例已修改，与隐藏回放步骤不一致（{changed}），请重新生成或校对后再执行'
             )
         case = json.loads(recipe)
         if case_id != sheet.cell(visible_row, 1).value:

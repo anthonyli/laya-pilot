@@ -104,6 +104,42 @@ export async function chooseFieldValue(laya, field, { name = '${recordName}', in
     };
 }
 
+// Resolve explicit generation rules to the concrete value saved in the workbook.
+export function configuredFieldValue(data, field) {
+    const seen = new Set();
+    let label = field.label;
+    for (;;) {
+        if (!Object.hasOwn(data, label) || seen.has(label))
+            throw Error(`「${field.label}」引用的字段缺失或存在循环：${label}`);
+        seen.add(label);
+        const rule = data[label];
+        if (typeof rule === 'string' || typeof rule === 'number' || typeof rule === 'boolean')
+            return String(rule);
+        if (rule && Object.keys(rule).length === 1) {
+            if (typeof rule.sameAs === 'string') {
+                label = rule.sameAs;
+                continue;
+            }
+            if (
+                label === field.label &&
+                field.type === 'number' &&
+                ['min', 'max'].includes(rule.boundary)
+            ) {
+                const bound = field[rule.boundary];
+                if (
+                    bound != null &&
+                    bound !== '' &&
+                    Number.isFinite(Number(bound)) &&
+                    !(field.min && field.max && Number(field.min) > Number(field.max))
+                )
+                    return String(bound);
+                throw Error(`「${label}」缺少有效的 ${rule.boundary} 边界或上下限冲突`);
+            }
+        }
+        throw Error(`「${label}」的字段规则不受支持`);
+    }
+}
+
 export function tomorrowDate(now = new Date()) {
     const date = new Date(now);
     date.setDate(date.getDate() + 1);
