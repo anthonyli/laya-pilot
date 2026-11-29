@@ -28,6 +28,7 @@ import {
     expiryField,
     chooseTestOption,
     chooseFieldValue,
+    configuredFieldValue,
     tomorrowDate,
 } from './test-data.mjs';
 import {
@@ -937,10 +938,15 @@ export class Workflow {
             let options = [];
             const deadline = Date.now() + (this.config.pageTimeout || 8000);
             do {
-                options = (await visibleOptions(this.page)).filter(
-                    (x) => !seen.has(x.name) && !/^(全部|所有|请选择|无)$/.test(x.name),
-                );
-                if (options.length) break;
+                options = (
+                    await visibleOptions(this.page, await control.getAttribute('aria-controls'))
+                ).filter((x) => !seen.has(x.name) && !/^(全部|所有|请选择|无)$/.test(x.name));
+                if (
+                    savedPath
+                        ? options.some((option) => option.name === savedPath[depth])
+                        : options.length
+                )
+                    break;
                 await this.page.waitForTimeout(100);
             } while (Date.now() < deadline);
             const choice =
@@ -1078,7 +1084,13 @@ export class Workflow {
             for (let index = 0; index < editable.length; index++) {
                 if (editable[index].value) continue;
                 const plan = Object.hasOwn(this.config.data || {}, info.label)
-                    ? { kind: 'fill', value: String(this.config.data[info.label]) }
+                    ? {
+                          kind: 'fill',
+                          value: configuredFieldValue(this.config.data, {
+                              ...editable[index],
+                              label: info.label,
+                          }),
+                      }
                     : await chooseFieldValue(
                           this.laya,
                           { ...editable[index], label: info.label },
@@ -1095,7 +1107,7 @@ export class Workflow {
             if (!remaining.length) break;
             const input = remaining[0];
             const value = Object.hasOwn(this.config.data || {}, input.label)
-                ? String(this.config.data[input.label])
+                ? configuredFieldValue(this.config.data, input)
                 : (await chooseFieldValue(this.laya, input, { index: input.index })).value;
             await this.formFillRequired(input, value);
         }

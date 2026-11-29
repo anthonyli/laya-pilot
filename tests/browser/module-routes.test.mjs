@@ -162,6 +162,11 @@ test('a mapped module opens its address without searching or expanding menus', a
         },
     );
     await page.goto(url);
+    await page.setContent('<a href="/orders">退款列表</a>');
+    await assert.rejects(engine.step('进入「其他模块」 → 「退款列表」'), {
+        category: 'Laya无法判断',
+    });
+    assert.ok(!visits.includes('/orders'));
     const started = Date.now();
     await engine.step('进入「财务管理」 → 「退款列表」');
     assert.equal(new URL(page.url()).pathname, '/refunds');

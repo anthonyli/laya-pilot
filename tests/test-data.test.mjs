@@ -4,6 +4,7 @@ import {
     optionGroups,
     chooseTestOption,
     chooseFieldValue,
+    configuredFieldValue,
     tomorrowDate,
 } from '../scripts/lib/test-data.mjs';
 
@@ -80,4 +81,20 @@ test('field semantics reach the model and preserve fresh replay variables', asyn
 test('relative expiry rolls into the following month and year', () => {
     assert.equal(tomorrowDate(new Date(2026, 8, 30, 12)), '2026-10-01');
     assert.equal(tomorrowDate(new Date(2026, 11, 31, 12)), '2027-01-01');
+});
+
+test('explicit field rules bind scalar overrides and numeric bounds', () => {
+    const field = { label: '数量', type: 'number', min: '0', max: '7' };
+    assert.equal(configuredFieldValue({ 数量: { boundary: 'min' } }, field), '0');
+    assert.equal(configuredFieldValue({ 数量: { boundary: 'max' } }, field), '7');
+    assert.equal(configuredFieldValue({ 数量: { sameAs: '基准' }, 基准: 3 }, field), '3');
+    for (const data of [
+        { 数量: { sameAs: '缺失' } },
+        { 数量: { sameAs: '基准' }, 基准: { sameAs: '数量' } },
+    ])
+        assert.throws(() => configuredFieldValue(data, field), /缺失或存在循环/);
+    assert.throws(
+        () => configuredFieldValue({ 数量: { boundary: 'min' } }, { ...field, min: '9' }),
+        /冲突/,
+    );
 });

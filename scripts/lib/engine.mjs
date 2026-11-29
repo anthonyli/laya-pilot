@@ -801,8 +801,7 @@ export class Engine {
         const candidates = snapshot.controls.filter((c) => norm(c.name) === norm(actualLeaf));
         if (route) return this.enterModuleRoute(route, parts, candidates);
         let control;
-        for (const part of candidates.length === 1 ? [leaf] : parts)
-            control = await this.directClick(part, text);
+        for (const part of parts) control = await this.directClick(part, text);
         return { action: 'path', control };
     }
     // A configured module address is the entry. Searching menus first expands menus and then
@@ -1610,7 +1609,7 @@ export class Engine {
         this.events.push(event);
         return event;
     }
-    async verify(text) {
+    async verify(text, destinationUrl) {
         if (text === createExpectation) {
             const results = this.events.filter((e) => e.action === 'verify-create');
             const result = results.find((e) => e.status !== '通过') || results.at(-1);
@@ -1679,7 +1678,13 @@ export class Engine {
         const spec = expectation(text),
             page = this.page;
         if (spec.kind === 'navigation-url' || spec.kind === 'navigation-area')
-            return verifyRecordedDestination(page, text, spec, this.config.assertTimeout || 4000);
+            return verifyRecordedDestination(
+                page,
+                text,
+                spec,
+                this.config.assertTimeout || 4000,
+                destinationUrl,
+            );
         if (spec.kind === 'exactRecord')
             return {
                 text,
@@ -1978,9 +1983,7 @@ export class Engine {
         this.current = c;
         this.review = lines(c.steps).includes(missingClick) ? new MissingClickReview() : null;
         this.actions = 0;
-        this.caseStepLimit = useRecordedStepCount
-            ? Math.max(this.config.maxSteps ?? 25, lines(c.steps).length)
-            : this.config.maxSteps;
+        this.caseStepLimit = useRecordedStepCount ? Infinity : this.config.maxSteps;
         this.events = [];
         this.rowKey = null;
         this.exactRecord = null;
@@ -2078,6 +2081,9 @@ export class Engine {
             }
             if (!steps.length || !expected.length)
                 throw new Halt('用例内容缺失', '需要明确的操作步骤和预期结果');
+            const destinationUrl = expected
+                .map(expectation)
+                .find((spec) => spec.kind === 'navigation-url')?.target;
             healthExpected = expected.filter((text) => healthAssertions.has(text));
             if (healthExpected.length) this.diagnostics?.begin(c.id, startup);
             const legacyEntry =
@@ -2260,7 +2266,7 @@ export class Engine {
                     let assertion;
                     try {
                         assertion = await runReplayOperation(this.page, text, false, () =>
-                            this.verify(text),
+                            this.verify(text, destinationUrl),
                         );
                     } catch (e) {
                         assertion = {

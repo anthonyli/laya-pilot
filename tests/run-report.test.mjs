@@ -58,6 +58,8 @@ test('reliability verdict separates failures, gaps and clean passes', () => {
     assert.ok(gaps.signals.some((s) => /未验证/.test(s.text)));
     assert.ok(gaps.signals.some((s) => /接口错误/.test(s.text)));
 
+    assert.equal(assess(view([item('跳过（未完成）'), item('阻断')])).verdict.text, '未完成');
+    assert.equal(assess(view([item('通过'), item('阻断')])).verdict.text, '通过，但需要复核');
     const failed = assess(view([item('失败'), item('阻断')]));
     assert.equal(failed.verdict.text, '未通过');
     assert.equal(failed.failed, 1);

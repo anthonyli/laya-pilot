@@ -1004,9 +1004,9 @@ test('Ant multiple select stops after the model-selected value is visibly commit
     try {
         const page = await browser.newPage();
         await page.setContent(`<dialog open><h2>新增</h2><div class="ant-form-item"><label>角色</label>
-          <div class="ant-select"><div role="combobox" onclick="document.querySelector('[role=listbox]').hidden=false">请选择</div></div></div>
-          <div role="listbox" hidden><div role="option" onclick="window.clicked=(window.clicked||0)+1;document.querySelector('.ant-select').insertAdjacentHTML('beforeend','<span class=ant-select-selection__choice__content>test3</span>')">test3</div>
-          <div role="option">test4</div></div></dialog>`);
+          <div class="ant-select"><div role="combobox" aria-controls="roles" onclick="document.querySelector('[role=listbox]').hidden=false">请选择</div></div></div>
+          <div id="roles" role="listbox" hidden><div role="option" onclick="window.clicked=(window.clicked||0)+1;document.querySelector('.ant-select').insertAdjacentHTML('beforeend','<span class=ant-select-selection__choice__content>test3</span>')">test3</div>
+          <div role="option">test4</div></div><div role="listbox"><div role="option">test3</div></div></dialog>`);
         let calls = 0;
         const w = new Workflow(
             page,
@@ -1028,7 +1028,46 @@ test('Ant multiple select stops after the model-selected value is visibly commit
         assert.equal(calls, 1);
         assert.equal(await page.evaluate(() => window.clicked), 1);
         assert.equal((await inspectForm(page))[0].chosen, 'test3');
+        // The list has already opened with other options when the requested value arrives.
+        await page.locator('[role=combobox]').evaluate((element) => {
+            element.onclick = () =>
+                setTimeout(() => {
+                    const option = document.createElement('div');
+                    option.setAttribute('role', 'option');
+                    option.textContent = '延迟选项';
+                    option.onclick = () =>
+                        (document.querySelector(
+                            '.ant-select-selection__choice__content',
+                        ).textContent = option.textContent);
+                    document.querySelector('#roles').append(option);
+                }, 350);
+        });
+        assert.deepEqual(await w.formSelect('角色', ['延迟选项']), ['延迟选项']);
+        assert.equal((await inspectForm(page))[0].chosen, '延迟选项');
     } finally {
         await browser.close();
     }
+});
+
+test('structured generation records concrete values for configured dependent and boundary fields', async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.setContent(`<dialog open>
+      <div class="ant-form-item"><label>数量</label><input required type="number" min="0" max="8"></div>
+      <label>确认值<input required placeholder="确认值"></label>
+    </dialog>`);
+    const config = {
+        data: { 数量: { boundary: 'max' }, 确认值: { sameAs: '固定值' }, 固定值: 'demo' },
+        out,
+    };
+    const workflow = new Workflow(page, {}, config, 'generate', {});
+    workflow.case = { id: 'create', operation: 'create', steps: [] };
+    await workflow.populateForm();
+    assert.equal(await page.locator('input[type=number]').inputValue(), '8');
+    assert.equal(await page.getByPlaceholder('确认值').inputValue(), 'demo');
+    assert.deepEqual(
+        workflow.case.steps.map((step) => step.value),
+        ['8', 'demo'],
+    );
 });
