@@ -13,7 +13,7 @@ export function selectSelectors(uiAdapters) {
         searchInput: selectSearchInput,
         trigger: `${surface},[role=combobox]:not(select):not(${surface} *):not(:has(${surface}))`,
         popup: `${popup}:not(:has(${popup}))`,
-        option: `[role=option],${uiAdapters.select.option}`,
+        option: `[role=option],${popup} [role=menuitemcheckbox],${popup} [role=menuitemradio],${popup} [role=menu] > li[data-path-key]:not([role]),${uiAdapters.select.option}`,
     };
 }
 
@@ -67,6 +67,7 @@ export async function recordedSelectOption(
     timeout = 4000,
     chooseName,
     useRecordedFallback,
+    expandBranches = false,
 ) {
     const choices = (within) => selectOptionChoices(page, within, name, markup);
     if (!opener) {
@@ -90,6 +91,7 @@ export async function recordedSelectOption(
         .filter({ visible: true });
     const popups = page.locator(markup.popup).filter({ visible: true });
     let deadline = Date.now() + timeout;
+    const expanded = new Set();
     // Mounting the portal, closing the previous popup and populating virtual options
     // can happen on separate renders. Re-evaluate ownership until the choice exists.
     for (;;) {
@@ -116,13 +118,39 @@ export async function recordedSelectOption(
             owner = popups.and(page.locator(`:not(:is(${markup.item}) *)`));
         }
         if (owner && chooseName && name == null) {
-            const { names } = await selectOptionChoices(page, owner, null, markup);
+            const { names, branches } = await selectOptionChoices(page, owner, null, markup);
             if (names.length) {
                 name = await chooseName(names);
                 deadline = Date.now() + timeout;
                 // Resolve ownership again after the decision. Virtual lists can re-render
                 // or another field can open while a decision is in flight.
                 continue;
+            }
+            // Only a cascader opens a new column for a branch. In a flat list an expandable-looking
+            // option is still a choice, and clicking it would close the popup before a fallback.
+            const columns = owner.locator('[role=menu]').filter({ visible: true });
+            if (expandBranches && !names.length && (await columns.count())) {
+                const available = branches.filter((branch) => !expanded.has(branch));
+                if (available.length) {
+                    const branch = available[Math.floor(Math.random() * available.length)];
+                    const { target } = await selectOptionChoices(page, owner, branch, markup);
+                    if (target) {
+                        expanded.add(branch);
+                        const count = await columns.count();
+                        try {
+                            await target.click();
+                        } finally {
+                            await target.dispose();
+                        }
+                        await columns
+                            .nth(count)
+                            .waitFor({
+                                state: 'visible',
+                                timeout: Math.max(1, deadline - Date.now()),
+                            })
+                            .catch(() => {});
+                    }
+                }
             }
         } else if (owner) {
             const { target } = await choices(owner);

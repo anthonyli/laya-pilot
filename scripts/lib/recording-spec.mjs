@@ -22,6 +22,7 @@ import {
     readCreateState,
     compareCreateStates,
     verifyCreateClick,
+    clickCreatedRowIcon,
     saveConfirmationButton,
     cancelConfirmationButton,
     saveQuestion,
@@ -46,8 +47,12 @@ const actionMethods = {
     select: 'selectOption',
 };
 
-function recordedLocator(target, ui) {
-    if (!target?.name) return null;
+function recordedLocator(target, ui, randomOption = false) {
+    if (
+        !target?.name &&
+        !(target?.locator === 'selectOption' && target.anyOption && target.field?.name)
+    )
+        return null;
     const exact = '{ exact: true }';
     const name = target.parameter
         ? `data[${JSON.stringify(target.parameter)}]`
@@ -70,6 +75,10 @@ function recordedLocator(target, ui) {
         return `recordedSelectSearch(${scope}, page, ${name}, selectMarkup)`;
     if (target.locator === 'selectOption') {
         const opener = target.field ? recordedLocator(target.field, ui) : 'null';
+        if (target.field && (target.anyOption || randomOption)) {
+            const fallback = target.anyOption ? 'undefined' : `() => ${name}`;
+            return `(await recordedSelectOption(page, null, ${opener}, selectMarkup, ${scope}, 4000, names => names[Math.floor(Math.random() * names.length)], ${fallback}, true))`;
+        }
         return `(await recordedSelectOption(page, ${name}, ${opener}, selectMarkup, ${scope}))`;
     }
     if (target.locator === 'buttonText') {
@@ -142,6 +151,10 @@ export function renderRecordingSpec(recording, channel) {
             onlyExpandedSelect.toString(),
             recordedSelectOption.toString(),
         );
+    const usesCreatedRow = recording.actions.some(
+        (action) => action.target?.locator === 'createdRowIcon',
+    );
+    if (usesCreatedRow) statements.push(clickCreatedRowIcon.toString());
     const creates = recordedCreateActions(recording.actions);
     if (creates.size)
         statements.push(
@@ -168,6 +181,7 @@ export function renderRecordingSpec(recording, channel) {
         );
     if (channel) statements.push(`test.use({ channel: ${JSON.stringify(channel)} });`);
     statements.push('', "test('录制用例', async ({ page }) => {");
+    if (usesCreatedRow) statements.push('    let createdRecord;');
     if (parameterized)
         statements.push(
             `    const data = replayData(${JSON.stringify(recording.parameters)}, {}, new Date().toISOString().replace(/[:.]/g, '-'));`,
@@ -190,7 +204,17 @@ export function renderRecordingSpec(recording, channel) {
             statements.push(`    await page.keyboard.press(${JSON.stringify(action.key)});`);
             continue;
         }
-        const target = recordedLocator(action.target, ui);
+        if (action.kind === 'click' && action.target?.locator === 'createdRowIcon') {
+            statements.push(
+                `    await clickCreatedRowIcon(page, createdRecord, ${JSON.stringify(action.target.name)});`,
+            );
+            continue;
+        }
+        const target = recordedLocator(
+            action.target,
+            ui,
+            action.kind === 'click' && action.randomOption,
+        );
         if (target && action.kind === 'click' && action.target.locator === 'fieldSelect') {
             statements.push(`    await clickRecordedSelectTrigger(${target}, selectMarkup);`);
             continue;
@@ -227,6 +251,7 @@ export function renderRecordingSpec(recording, channel) {
                 `        const result = await verifyCreateClick(page, () => ${target}.click(), readCreateState, compareCreateStates, ${JSON.stringify(ui)}${preserveCancel ? ', undefined, false' : ''});`,
                 "        test.skip(result.status === '未验证', result.reason);",
                 "        expect(result.status, result.reason).toBe('通过');",
+                ...(usesCreatedRow ? ['        createdRecord = result.createdRecord;'] : []),
             );
             if (
                 nextButton &&

@@ -14,6 +14,12 @@ fields = ['id', 'title', 'preconditions', 'data', 'steps', 'expected']
 headers = ['用例编号', '用例名称', '前置条件', '测试数据', '测试步骤', '预期结果']
 if [cell.value for cell in sheet[1]] != headers:
     raise ValueError('用例模板表头已经变化')
+if any(case.get('url') for case in cases):
+    fields.append('url')
+    headers.append('页面地址')
+    column = sheet.cell(1, len(fields), '页面地址')
+    column._style = copy(sheet['F1']._style)
+    sheet.column_dimensions['G'].width = 55
 for row in sheet.iter_rows(min_row=2):
     for cell in row:
         cell.value = None
@@ -23,7 +29,9 @@ for case in cases:
     first = row
     step_lines = case['steps'].split('\n')
     for offset in range(0, len(step_lines), 12):
-        values = {field: case[field] if offset == 0 or field == 'id' else '' for field in fields}
+        values = {
+            field: case.get(field, '') if offset == 0 or field == 'id' else '' for field in fields
+        }
         values['steps'] = '\n'.join(step_lines[offset : offset + 12])
         for column, field in enumerate(fields, 1):
             cell = sheet.cell(row, column)
@@ -55,6 +63,21 @@ if recording['pages']:
     pages.column_dimensions['A'].width = 14
     pages.column_dimensions['B'].width = 90
     pages.freeze_panes = 'B2'
+
+if recording.get('formCandidates'):
+    candidates = book.create_sheet('表单校验候选')
+    candidates.append(['页面', '表单', '字段', '场景', '测试输入', '待确认的预期'])
+    for entry in recording['formCandidates']:
+        candidates.append(
+            [entry.get(k, '') for k in ['page', 'form', 'field', 'scenario', 'input', 'expected']]
+        )
+        for cell in candidates[candidates.max_row]:
+            cell.data_type = 's'
+    for cell in candidates[1]:
+        cell._style = copy(sheet['A1']._style)
+    for column, width in zip('ABCDEF', [58, 24, 26, 16, 55, 56]):
+        candidates.column_dimensions[column].width = width
+    candidates.freeze_panes = 'C2'
 
 with open(sys.argv[2], 'xb') as output:
     book.save(output)

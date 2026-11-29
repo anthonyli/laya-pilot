@@ -110,6 +110,8 @@ function manualExpectation(action, replacements) {
 
 function actionStep(action, row, values, replacements) {
     if (action.kind === 'editor') return [editorStep(action.operation)];
+    if (action.kind === 'click' && action.target?.locator === 'createdRowIcon')
+        return [`点击本轮刚新增记录的「${action.target.name}」操作图标`];
     const { name, role } = action.target ?? {};
     if (action.kind === 'goto') return workbookUrl(action.url) ? [`打开网址 ${action.url}`] : null;
     if (action.kind === 'assert') {
@@ -130,6 +132,22 @@ function actionStep(action, row, values, replacements) {
             { label: '标签', placeholder: '占位符', text: '文本' }[action.target.locator] ??
             `角色 ${role} 名称`;
         return [`按下 ${action.key}（${label}精确匹配「${name}」）`];
+    }
+    if (
+        action.kind === 'click' &&
+        action.target?.locator === 'selectOption' &&
+        action.target.anyOption
+    ) {
+        const field = action.target.field;
+        if (
+            !workbookText(field?.name) ||
+            field.row ||
+            field.rowAmbiguous ||
+            action.target.rowAmbiguous
+        )
+            return null;
+        const scope = field.scope === '弹窗' ? '在弹窗的' : '在';
+        return [`${scope}「${field.name}」字段下拉框中选择任一可用选项`];
     }
     if (!workbookText(name) || action.target.rowAmbiguous) return null;
     const steps = [];
@@ -546,6 +564,121 @@ function recordedEntryUrl(value, origin) {
         : target;
 }
 
+// Outcome evidence belongs to the assertion phase. Missing edit/delete fixtures
+// and unidentified controls are action problems and must retain their review stops.
+function outcomeReview(reason, kind) {
+    return (
+        reason === '未观察到能自动生成业务预期的结果。' ||
+        reason === '无法确认本次查询的结果变化。' ||
+        (kind === 'create' && reason === '未观察到唯一可验证的记录变化。')
+    );
+}
+
+export function restoreRecordedCase(c, site) {
+    if (!/^REC-\d+$/.test(c.id)) return c;
+    const steps = lines(c.steps);
+    const firstUrl = steps[0]?.match(/^打开网址 (.+)$/)?.[1];
+    const url =
+        !c.url && firstUrl && URL.canParse(site)
+            ? recordedEntryUrl(firstUrl, new URL(site).origin)
+            : null;
+    const result = url ? { ...c, url } : c;
+    let data;
+    try {
+        data = JSON.parse(c.data || '{}');
+    } catch {
+        return result;
+    }
+    const reason = data?.录制诊断;
+    const create = /(?:^| · )新增$/.test(c.title);
+    if (
+        !outcomeReview(reason, create ? 'create' : '') ||
+        !lines(c.expected).includes(pendingExpectation)
+    )
+        return result;
+    const marker = steps.indexOf(recordedReviewPrefix + reason);
+    if (marker >= 0) steps.splice(marker, 1);
+    // Split exports predating recordedScene only preserved the creation diagnostic.
+    const verified =
+        create && steps.some((step) => sceneTrigger(step) === 'create')
+            ? addCreateVerification(steps)
+            : steps;
+    const verifiesSave = verified.some((step) => step.endsWith('按钮并验证新增记录'));
+    if (marker < 0 && !verifiesSave) return result;
+    return {
+        ...result,
+        ...(verifiesSave && {
+            expected: lines(c.expected)
+                .map((check) => (check === pendingExpectation ? createExpectation : check))
+                .join('\n'),
+        }),
+        steps: verified.map((step, i) => `${i + 1}. ${step}`).join('\n'),
+        preconditions:
+            create && !lines(c.preconditions).includes(writePrecondition)
+                ? [c.preconditions, writePrecondition].filter(Boolean).join('\n')
+                : c.preconditions,
+        ...(marker >= 0 &&
+            c.clickSteps && {
+                clickSteps: c.clickSteps
+                    .filter((s) => s.index !== marker + 1)
+                    .map((s) => (s.index > marker + 1 ? { ...s, index: s.index - 1 } : s)),
+            }),
+    };
+}
+
+// Older split workbooks contain a page history but no recordedScene.previous.
+// Only hand off a page reached by navigation, or the verified row explicitly
+// needed by the next action. Other split cases keep their independent setup.
+export function canReuseSplitRecordingPage(
+    previous,
+    current,
+    liveUrl,
+    recordedPages,
+    site,
+    createdRecord,
+) {
+    if (
+        !previous?.stepsCompleted ||
+        previous.status !== '通过' ||
+        previous.sheet !== '测试用例' ||
+        current.sheet !== previous.sheet ||
+        !recordedPages?.includes(liveUrl) ||
+        current.url !== liveUrl ||
+        sceneOf(previous) ||
+        sceneOf(current) ||
+        !/^REC-\d+$/.test(previous.id) ||
+        current.id !== `REC-${String(Number(previous.id.slice(4)) + 1).padStart(3, '0')}`
+    )
+        return false;
+    const steps = lines(current.steps);
+    if (
+        steps[0] !== `打开网址 ${liveUrl}` ||
+        steps.length < 2 ||
+        recordedEntryUrl(liveUrl, new URL(site).origin) !== liveUrl
+    )
+        return false;
+    if (describe(steps[1]).verb === 'createdRowIcon')
+        return Boolean(
+            createdRecord?.key &&
+            createdRecord.url === liveUrl &&
+            previous.assertions.some(
+                (check) => check.kind === 'recorded-create' && check.status === '通过',
+            ),
+        );
+    const priorSteps = lines(previous.steps);
+    return (
+        previous.url !== liveUrl &&
+        priorSteps[0] === `打开网址 ${previous.url}` &&
+        !!navigationSteps(priorSteps) &&
+        sceneTrigger(priorSteps.at(-1)) === 'navigate' &&
+        previous.actions.at(-1)?.url === liveUrl &&
+        previous.assertions.some(
+            (check) =>
+                check.status === '通过' && ['url', 'selected', 'visible'].includes(check.kind),
+        )
+    );
+}
+
 export function recordedBusinessEntry(c, following, site) {
     const scene = sceneOf(c),
         next = following && sceneOf(following);
@@ -869,6 +1002,27 @@ function recordedFieldBindings(actions, fill, parameter) {
     return bindings;
 }
 
+function canVaryRecordedOption(action, actions) {
+    const native = action.kind === 'select';
+    if (!native && !(action.kind === 'click' && action.target?.locator === 'selectOption'))
+        return false;
+    const field = native ? action.target : action.target.field;
+    const value = native ? action.value : action.target.name;
+    if (!field?.name || field.row || !workbookText(value) || action.target?.branch) return false;
+    // A later choice in the same cascader can depend on this exact parent.
+    return !actions
+        .slice(actions.indexOf(action) + 1)
+        .some(
+            (later) =>
+                later.target?.row === value ||
+                later.target?.name === value ||
+                later.value === value ||
+                later.operation?.value?.includes(value) ||
+                later.target?.field?.name === field.name ||
+                (later.kind === 'assert' && later.target?.name === field.name),
+        );
+}
+
 export function parameterizeRecordedFields(recording) {
     const entries = recording.actions.flatMap((action) =>
         orderedSteps([action]).map((step) => ({ action, step })),
@@ -882,32 +1036,7 @@ export function parameterizeRecordedFields(recording) {
     for (const [index, group] of groupRecordedSteps(entries).entries()) {
         if (group.kind !== 'create') continue;
         for (const { action } of group.entries) {
-            const field = action.kind === 'select' ? action.target : action.target?.field;
-            const value = action.kind === 'select' ? action.value : action.target?.name;
-            if (
-                !(
-                    action.kind === 'select' ||
-                    (action.kind === 'click' && action.target?.locator === 'selectOption')
-                ) ||
-                !field?.name ||
-                field.row ||
-                !workbookText(value)
-            )
-                continue;
-            // Keep a recorded choice when another step checks it or uses it as a target.
-            if (
-                recording.actions
-                    .slice(recording.actions.indexOf(action) + 1)
-                    .some(
-                        (later) =>
-                            later.target?.row === value ||
-                            later.target?.name === value ||
-                            later.value === value ||
-                            later.operation?.value?.includes(value) ||
-                            (later.kind === 'assert' && later.target?.name === field.name),
-                    )
-            )
-                continue;
+            if (!canVaryRecordedOption(action, recording.actions)) continue;
             replacements.set(action, { ...action, randomOption: true });
         }
         const fills = group.entries
@@ -1031,6 +1160,70 @@ export function recordedScenarios(
     };
 }
 
+const loginPage = /^[^?]*?(?:[/#])(?:login|signin|sso|auth)(?:[/?#]|$)/i;
+
+function formValidationCandidates(actions) {
+    const candidates = new Map();
+    for (const action of actions) {
+        for (const state of [action.before, action.after]) {
+            // Login forms are handled by the saved session, not by business validation cases.
+            if (loginPage.test(state?.url || '')) continue;
+            for (const field of state?.fields || []) {
+                const rules = field.validation;
+                if (!rules || !field.name) continue;
+                const add = (scenario, input, expected) => {
+                    const candidate = {
+                        page: state.url,
+                        form: rules.form || '',
+                        field: field.name,
+                        scenario,
+                        input,
+                        expected,
+                    };
+                    candidates.set(JSON.stringify(candidate), candidate);
+                };
+                if (rules.required)
+                    add('必填', '留空，其他必填字段填写有效值', '提示该字段必填或阻止提交');
+                for (const [key, label, side] of [
+                    ['minlength', '最短长度', '少于'],
+                    ['maxlength', '最长长度', '超过'],
+                    ['min', '最小值', '低于'],
+                    ['max', '最大值', '高于'],
+                ]) {
+                    const limit = rules[key];
+                    if (limit === undefined) continue;
+                    add(
+                        label,
+                        `分别测试等于和${side} ${limit} 的输入`,
+                        '允许边界值，限制或提示越界输入',
+                    );
+                }
+                if (rules.type || rules.pattern) {
+                    const input = rules.pattern
+                        ? '分别输入符合和不符合 ' + rules.pattern + ' 的值'
+                        : rules.type === 'email'
+                          ? '分别输入 qa@example.com 和缺少 @ 的地址'
+                          : '分别输入 https://example.com 和无效网址';
+                    add('格式', input, '允许合法格式，限制或提示无效输入');
+                }
+                // Search filters share these names. Only a required form field suggests a unique key.
+                if (
+                    rules.required &&
+                    /(?:名称|编号|编码|标识|(?:^|[\s_-])(?:name|code|identifier|id)$)/i.test(
+                        field.name,
+                    )
+                )
+                    add(
+                        '重复值',
+                        '使用一条已有记录的值',
+                        '待确认该字段是否要求唯一，以及重复时的提示',
+                    );
+            }
+        }
+    }
+    return [...candidates.values()];
+}
+
 /** Record the actual sequence unless independent regression cases were requested. */
 export function generateRecordedCases(recording, { splitCases = false } = {}) {
     const initial = workbookUrl(
@@ -1038,6 +1231,8 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
     );
     if (!initial) throw Error('录制缺少可回放的页面入口。');
     const visits = recording.pages?.length ? { pages: recording.pages } : {};
+    const candidates = formValidationCandidates(recording.actions);
+    if (candidates.length) visits.formCandidates = candidates;
     if (!splitCases) {
         const actions = recording.actions;
         if (!actions.some((action) => action.kind !== 'goto'))
@@ -1070,8 +1265,8 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
     const nextId = () => `REC-${String(cases.length + 1).padStart(3, '0')}`;
     function add(kind, actions, steps, checks, issue, replacements) {
         const id = nextId();
-        // Do not replay unverified writes, including ordinal-only row actions.
-        // Retain what the user recorded in a visible cell for review.
+        // Keep unresolved action or fixture problems at the point of execution.
+        // Missing outcome evidence is reported after the recorded actions.
 
         const warnings =
             issue ||
@@ -1079,39 +1274,75 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
             (!mutationKinds.has(kind) && actions.some(possibleWrite)
                 ? '操作可能改变数据，尚缺少对应的业务结果证据。'
                 : '');
-        const health = caseHealth(steps && !warnings ? actions : []);
+        const outcomeOnly = outcomeReview(warnings, kind);
+        const blocking = warnings && !outcomeOnly;
+        if (kind === 'create' && outcomeOnly) {
+            actions = actions.map((action) =>
+                canVaryRecordedOption(action, recording.actions)
+                    ? { ...action, randomOption: true }
+                    : action,
+            );
+            steps = null;
+        }
+        const rawLines = steps || orderedSteps(actions);
+        const usesCreatedRow = recording.actions.some(
+            (action) => action.target?.locator === 'createdRowIcon',
+        );
+        const actionLines =
+            kind === 'create' && (outcomeOnly || (!blocking && usesCreatedRow))
+                ? addCreateVerification(rawLines)
+                : rawLines;
+        const verifiesSave = actionLines.some((step) => step.endsWith('按钮并验证新增记录'));
+        const health = caseHealth(blocking ? [] : actions);
         const data = warnings
             ? {
                   录制诊断: warnings,
                   录制动作总数: actions.length,
               }
             : {};
-        const named = [...actions].reverse().find((action) => action.after?.headings?.length)?.after
-            .headings[0];
+        // Without a page heading, name the case after its last named control, so split cases
+        // read as "Realtime Indicator · 打开模块" rather than several identical "打开模块".
+        const named =
+            [...actions].reverse().find((action) => action.after?.headings?.length)?.after
+                .headings[0] ||
+            [...actions]
+                .reverse()
+                .find((action) => action.kind !== 'goto' && workbookText(action.target?.name))
+                ?.target.name;
         const title = workbookText(named) ? `${named} · ${titles[kind]}` : titles[kind];
         const expected = [
             ...health,
-            ...(warnings || !checks.length ? [pendingExpectation] : checks),
+            ...(verifiesSave
+                ? [...checks, createExpectation]
+                : warnings || !checks.length
+                  ? [pendingExpectation]
+                  : checks),
         ];
-        if (!warnings && actions.some((action) => action.kind === 'assert'))
+        if (!blocking && actions.some((action) => action.kind === 'assert'))
             expected.push('录制设置的步骤预期全部满足');
         const result = {
             id,
             title,
-            preconditions: !warnings && mutationKinds.has(kind) ? writePrecondition : '',
+            url: recordedEntryUrl(entry[0]?.match(/^打开网址 (.+)$/)?.[1], origin) || '',
+            preconditions:
+                !blocking && (mutationKinds.has(kind) || actions.some(possibleWrite))
+                    ? writePrecondition
+                    : '',
             data: Object.keys(data).length ? JSON.stringify(data, null, 2) : '',
             steps: [
                 ...entry,
-                ...(warnings ? [recordedReviewPrefix + warnings, ...orderedSteps(actions)] : steps),
+                ...(blocking
+                    ? [recordedReviewPrefix + warnings, ...orderedSteps(actions)]
+                    : actionLines),
             ]
                 .map((step, index) => `${index + 1}. ${step}`)
                 .join('\n'),
             expected: [...new Set(expected)].join('\n'),
         };
         cases.push(result);
-        lastCase = warnings
+        lastCase = blocking
             ? null
-            : { kind, result, count: entry.length + steps.length, replacements };
+            : { kind, result, count: entry.length + actionLines.length, replacements };
         segment = [];
         intent = undefined;
         if (warnings) skipped.push(`${id} ${title}：${warnings}`);
@@ -1295,7 +1526,10 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
             (action) => action.kind === 'assert' && manualExpectation(action),
         );
         const mayWrite = intent || segment.some(possibleWrite);
-        const issue = mayWrite
+        const needsFixture =
+            (intent && intent.kind !== 'create') ||
+            (mayWrite && segment.some((a) => a.target?.row || a.target?.rowAmbiguous));
+        const issue = needsFixture
             ? '未能验证写操作的结果或目标记录，请补充独立测试数据和业务预期。'
             : !checked
               ? '未观察到能自动生成业务预期的结果。'

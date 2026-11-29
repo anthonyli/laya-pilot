@@ -256,7 +256,7 @@ export function attachRecordedCases(source, generated) {
     return `${source}${manifestMarker}${manifest}\n`;
 }
 
-export async function writeRecordedCases(cases, output, python, pages = []) {
+export async function writeRecordedCases(cases, output, python, pages = [], formCandidates = []) {
     if (!Array.isArray(cases) || !cases.length) throw Error('没有可导出的录制用例。');
     const settings = !python && (await resolveSkillSettings([])).settings;
     python ||= settings.python;
@@ -280,7 +280,7 @@ export async function writeRecordedCases(cases, output, python, pages = []) {
             code === 0 ? resolve() : reject(Error(`Excel 导出失败：${details}`)),
         );
         child.stdin.on('error', reject);
-        child.stdin.end(JSON.stringify({ cases, pages }));
+        child.stdin.end(JSON.stringify({ cases, pages, formCandidates }));
     });
 }
 
@@ -310,10 +310,22 @@ export async function exportRecording(file, output, python) {
                 entries,
                 (generated.skipped ?? []).filter((item) => !/^REC-001 第 \d+ 步 /.test(item)),
             );
-            await writeRecordedCases(scenes.cases, output, python);
+            await writeRecordedCases(
+                scenes.cases,
+                output,
+                python,
+                generated.pages,
+                generated.formCandidates,
+            );
             return scenes;
         }
-        await writeRecordedCases(generated.cases, output, python, generated.pages);
+        await writeRecordedCases(
+            generated.cases,
+            output,
+            python,
+            generated.pages,
+            generated.formCandidates,
+        );
         return generated;
     }
     const testCase = recordedCase(source);

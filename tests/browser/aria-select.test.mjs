@@ -138,3 +138,84 @@ test('keeps unnamed fields and ambiguous unowned options in sequence for review'
     assert.match(steps[2], /待补录.*Shared.*无法确定所属字段/);
     assert.equal(steps[3], '点击「Continue」按钮');
 });
+
+test('a newly recorded unnamed Category choice exports and replays from both Excel and the standalone case', async (t) => {
+    const url = await servePage(
+        t,
+        `
+      <div role="dialog"><input role="combobox" aria-label="Category" readonly aria-controls="categories">
+      <button onclick="document.body.dataset.confirmed=document.querySelector('input').value">Continue</button></div>
+      <div id="categories" class="tntd-select-dropdown" hidden><ul role="menu">
+        <li data-path-key="icon"><svg width="20" height="20"><circle r="8" cx="10" cy="10"/></svg></li>
+        <li role="menuitemcheckbox" aria-disabled="true">Disabled</li>
+        <li role="menuitemcheckbox">Leaf A</li><li role="menuitemcheckbox">Leaf B</li>
+      </ul></div>
+      <script>
+        const field=document.querySelector('input'), popup=document.querySelector('#categories');
+        field.onclick=()=>{popup.hidden=false;field.setAttribute('aria-expanded','true')};
+        popup.onclick=e=>{
+          field.value=e.target.closest('li').textContent.trim() || 'original icon';
+          popup.hidden=true;field.setAttribute('aria-expanded','false');
+        };
+      </script>`,
+    );
+    const recording = await captureRecording({
+        url,
+        playwright: { chromium },
+        headless: true,
+        async onReady(page) {
+            await page.getByRole('combobox').click();
+            await page.locator('[data-path-key] svg').click();
+            await page.getByRole('button', { name: 'Continue' }).click();
+            assert.equal(
+                await page.locator('body').getAttribute('data-confirmed'),
+                'original icon',
+            );
+            await page.getByRole('button', { name: '完成录制' }).click();
+        },
+    });
+    const selection = recording.actions.find((action) => action.target?.anyOption);
+    assert.equal(selection?.target.field.name, 'Category');
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'falcon-category-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const source = renderRecordingSpec(recording);
+    const spec = path.join(directory, 'category.spec.cjs');
+    const workbook = path.join(directory, 'category.xlsx');
+    const generated = generateRecordedCases(recording);
+    const dynamic = '在弹窗的「Category」字段下拉框中选择任一可用选项';
+    assert.ok(
+        generateRecordedCases(recording, { splitCases: true }).cases.some((c) =>
+            c.steps.includes(dynamic),
+        ),
+    );
+    await fs.writeFile(spec, attachRecordedCases(source, generated));
+    const python = process.env.LAYA_TEST_PYTHON || process.env.LAYA_PYTHON || 'python3';
+    await exportRecording(spec, workbook, python);
+    const laya = new Laya(
+        python,
+        fileURLToPath(new URL('../../scripts/worker.py', import.meta.url)),
+    );
+    t.after(() => laya.close());
+    const { cases } = await laya.request({ action: 'read_excel', path: workbook });
+    const steps = cases.flatMap((entry) => lines(entry.steps));
+    assert.ok(steps.includes(dynamic));
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const engine = new Engine(page, null, {
+        url,
+        origins: [new URL(url).origin],
+        delay: 0,
+        assertTimeout: 1000,
+    });
+    for (const step of steps) await engine.step(step);
+    assert.match(await page.locator('body').getAttribute('data-confirmed'), /^Leaf [AB]$/);
+    let run;
+    new Function('require', await fs.readFile(spec, 'utf8'))(() => ({
+        test: (_, fn) => {
+            run = fn;
+        },
+    }));
+    await run({ page });
+    assert.match(await page.locator('body').getAttribute('data-confirmed'), /^Leaf [AB]$/);
+});

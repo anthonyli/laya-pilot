@@ -39,21 +39,34 @@ export async function selectOptionChoices(page, within, name, markup) {
             candidates.map((option) => option.evaluate(selectOptionName)),
         );
         if (name == null) {
-            const enabled = await Promise.all(
+            const kinds = await Promise.all(
                 candidates.map((option) =>
-                    option.evaluate(
-                        (el) =>
-                            !el.closest(
-                                ':disabled,[aria-disabled=true],.ant-select-item-option-disabled,.el-select-dropdown__item.is-disabled,[inert]',
-                            ) && !el.matches('[aria-haspopup=true],[aria-expanded]'),
-                    ),
+                    option.evaluate((el) => {
+                        if (
+                            el.closest(
+                                ':disabled,[aria-disabled=true],.is-disabled,[class$="-item-disabled"],[inert]',
+                            ) ||
+                            [...el.classList].some(
+                                (c) =>
+                                    c.endsWith('-option-disabled') ||
+                                    c.endsWith('-menu-item-disabled'),
+                            )
+                        )
+                            return 'disabled';
+                        if (
+                            el.matches('[aria-haspopup=true],[aria-expanded]') ||
+                            [...el.classList].some((c) => c.endsWith('-cascader-menu-item-expand'))
+                        )
+                            return 'branch';
+                        return 'leaf';
+                    }),
                 ),
             );
             const counts = new Map();
             for (const label of names) counts.set(label, (counts.get(label) || 0) + 1);
-            return {
-                names: names.filter((label, i) => label && enabled[i] && counts.get(label) === 1),
-            };
+            const unique = (kind) =>
+                names.filter((label, i) => label && kinds[i] === kind && counts.get(label) === 1);
+            return { names: unique('leaf'), branches: unique('branch') };
         }
         const matches = candidates.filter((_, index) => names[index] && names[index] === name);
         if ((await options.count()) !== candidates.length) return { count: 0 };

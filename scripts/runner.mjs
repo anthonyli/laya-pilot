@@ -20,7 +20,9 @@ import { authRoute, findRecordingAuth, rememberRecordingAuth } from './lib/recor
 import { openBrowser } from './lib/browser-provider.mjs';
 import {
     assessNavigationHealth,
+    canReuseSplitRecordingPage,
     restoreNavigationDestinations,
+    restoreRecordedCase,
     recordedBusinessEntry,
 } from './lib/recording-cases.mjs';
 import {
@@ -410,7 +412,10 @@ async function main() {
     apiKey = null;
     const input = await laya.request({ action: 'read_excel', path: path.resolve(config.excel) });
     if (!input.cases.length) throw Error('Excel未读取到用例：' + input.warnings.join('；'));
-    input.cases = restoreNavigationDestinations(input.cases, config.url);
+    input.cases = restoreNavigationDestinations(
+        input.cases.map((c) => restoreRecordedCase(c, config.url)),
+        config.url,
+    );
     const selected = input.cases.filter(
         (c) =>
             !config.cases.length ||
@@ -563,7 +568,10 @@ async function main() {
         authRoute(requestedUrl) !== config.recordedLogin.loginUrl
     ) {
         config.url = requestedUrl;
-        if (!businessEntryFor(0)?.resetAtEntry || (entry && !config.moduleRoutes.size))
+        if (
+            (!selected[0].url && !businessEntryFor(0)?.resetAtEntry) ||
+            (entry && !config.moduleRoutes.size)
+        )
             await engine.navigate(config.url);
     }
     const startupOwner = engine.diagnostics.active;
@@ -620,6 +628,20 @@ async function main() {
             };
         } else {
             await traces.begin();
+            const reuseSplitPage =
+                !config.reloadEachCase &&
+                canReuseSplitRecordingPage(
+                    previous,
+                    c,
+                    page.url(),
+                    input.recordedPages,
+                    config.url,
+                    engine.completedCreatedRecord,
+                ) &&
+                (!config.cases.length ||
+                    input.cases[input.cases.indexOf(c) - 1] === selected[index - 1]) &&
+                !(await page.locator(engine.ui.dialog).filter({ visible: true }).count());
+            if (reuseSplitPage) console.log('  当前页面已到达本条录制入口，接续回放。');
             const startUrl =
                 scene?.url &&
                 URL.canParse(scene.url) &&
@@ -629,7 +651,7 @@ async function main() {
             r = await engine.runCase(
                 { ...c, url: startUrl },
                 {
-                    continueRecording: followsPrevious,
+                    continueRecording: followsPrevious || reuseSplitPage,
                     // The first case opens on the page startup just loaded and verified.
                     startup: index === 0 && startup?.url === page.url() ? startup.owner : null,
                     businessEntry: businessEntryFor(index),

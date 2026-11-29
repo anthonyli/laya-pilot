@@ -110,6 +110,20 @@ export function describe(step) {
             verifyCreate: true,
             ...(m[1] && { scope: 'dialog' }),
         };
+    if (
+        (m = step.match(
+            /^在弹窗中点击「([^」]+)」按钮并验证 POST 接口「(\/[^」?#]+)」的 JSON 字段「([a-zA-Z0-9_.]+)」为 true$/,
+        ))
+    )
+        return {
+            verb: 'click',
+            target: m[1],
+            scope: 'dialog',
+            responsePath: m[2],
+            responseField: m[3],
+        };
+    if ((m = step.match(/^点击本轮刚新增记录的「([a-zA-Z][a-zA-Z0-9_-]{0,79})」操作图标$/)))
+        return { verb: 'createdRowIcon', target: m[1] };
     if ((m = step.match(/^在「([^」]+)」列中定位值为「([^」]+)」的唯一记录$/)))
         return { verb: 'bindExactRecord', column: m[1], value: m[2] };
     if ((m = step.match(/^展开导航图标「([^」]+)」以显示「([^」]+)」链接$/)))

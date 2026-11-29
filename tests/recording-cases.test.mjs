@@ -3,7 +3,7 @@ import test from 'node:test';
 import { describe, lines } from '../scripts/lib/language.mjs';
 import { stepDiagnostic } from '../scripts/lib/case-diagnostics.mjs';
 import { Engine } from '../scripts/lib/engine.mjs';
-import { generateRecordedCases } from '../scripts/lib/recording-cases.mjs';
+import { generateRecordedCases, restoreRecordedCase } from '../scripts/lib/recording-cases.mjs';
 
 const splitCases = (recording) => generateRecordedCases(recording, { splitCases: true });
 
@@ -302,4 +302,56 @@ test('editor steps preserve literal syntax, line breaks and semicolons in formul
     assert.equal(steps.length, 2);
     assert.deepEqual(describe(steps[0]).operation, op);
     assert.equal(stepDiagnostic('编辑器操作 {oops}').status, 'needs-review');
+});
+
+test('split recordings export a business entry and keep a missing outcome out of the action sequence', () => {
+    const before = state([]),
+        opened = state([], ['新增指标']);
+    const [created] = splitCases({
+        url,
+        actions: [click('Add', before, opened), click('Save', opened, before, { scope: '弹窗' })],
+    }).cases;
+    assert.equal(created.url, url);
+    assert.match(created.preconditions, /写入授权/);
+    assert.deepEqual(lines(created.steps), [
+        `打开网址 ${url}`,
+        '点击「Add」按钮',
+        '在弹窗中点击「Save」按钮并验证新增记录',
+    ]);
+    assert.match(created.expected, /保存后列表新增/);
+
+    const reason = '未观察到唯一可验证的记录变化。';
+    const legacy = {
+        ...created,
+        url: '',
+        preconditions: '',
+        expected: '业务结果待补充（录制时未设置预期）',
+        steps: [
+            `打开网址 ${url}`,
+            '待补录：' + reason,
+            '点击「Add」按钮',
+            '待补录：缺少控件定位',
+        ].join('\n'),
+        clickSteps: [{ index: 3, step: '点击「Add」按钮', requests: [] }],
+    };
+    const oldSave = { ...legacy, steps: created.steps.replace('并验证新增记录', '') };
+    const migrated = restoreRecordedCase(oldSave, url);
+    assert.equal(migrated.steps, created.steps);
+    assert.match(migrated.expected, /保存后列表新增/);
+    assert.match(migrated.preconditions, /写入授权/);
+    const restored = restoreRecordedCase(legacy, new URL(url).origin);
+    assert.equal(restored.url, url);
+    assert.deepEqual(lines(restored.steps), [
+        `打开网址 ${url}`,
+        '点击「Add」按钮',
+        '待补录：缺少控件定位',
+    ]);
+    assert.equal(restored.clickSteps[0].index, 2);
+    assert.equal(restored.preconditions, created.preconditions);
+    assert.equal(
+        restoreRecordedCase({ ...legacy, url: url + '/custom' }, url).url,
+        url + '/custom',
+    );
+    assert.equal(restoreRecordedCase(legacy, 'https://different.example').url, '');
+    assert.equal(restoreRecordedCase({ ...legacy, data: '' }, url).steps, legacy.steps);
 });

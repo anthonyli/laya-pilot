@@ -330,3 +330,62 @@ test('a duplicate error, an unrelated question or two affirmative buttons do not
         assert.equal(await page.locator('body').getAttribute('data-clicked'), null);
     }
 });
+
+test('records the newly created row icon and replays it with a fresh row key', async (t) => {
+    const { createServer } = await import('node:http');
+    const { captureRecording } = await import('../../scripts/lib/recording-capture.mjs');
+    const server = createServer((_, res) =>
+        res.writeHead(200, { 'content-type': 'text/html' }).end(`
+      <button id="add">Add</button><div role="dialog" hidden><input type="text" aria-label="ID"><button id="save">Save</button></div>
+      <table><thead><tr><th>ID</th><th>Operation</th></tr></thead><tbody><tr data-row-key="old"><td>old</td><td><i aria-label="icon: online">^</i></td></tr></tbody></table>
+      <script>
+      const key=String(Math.random());const dialog=document.querySelector('[role=dialog]');
+      add.onclick=()=>{dialog.hidden=false;document.querySelector('input').value=key};
+      save.onclick=()=>{dialog.hidden=true;const row=document.querySelector('tbody tr').cloneNode(true);
+        row.dataset.rowKey=key;row.cells[0].textContent=key;document.querySelector('tbody').append(row)};
+      document.querySelector('tbody').onclick=e=>document.body.dataset.picked=e.target.closest('tr').dataset.rowKey;
+      </script>`),
+    );
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+        server.closeAllConnections();
+        return new Promise((resolve) => server.close(resolve));
+    });
+    const url = 'http://127.0.0.1:' + server.address().port;
+    const recording = await captureRecording({
+        url,
+        playwright: { chromium },
+        headless: true,
+        async onReady(page) {
+            await page.getByText('Add', { exact: true }).click();
+            await page.getByText('Save', { exact: true }).click();
+            await page.locator('tbody tr').last().locator('i').click();
+            await page.getByRole('button', { name: '完成录制' }).click();
+        },
+    });
+    assert.equal(recording.actions.at(-1).target?.locator, 'createdRowIcon');
+    for (const splitCases of [true, false])
+        assert.ok(
+            generateRecordedCases(recording, { splitCases }).cases.some((c) =>
+                c.steps.includes('点击本轮刚新增记录的「online」操作图标'),
+            ),
+        );
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    let run;
+    new Function('require', renderRecordingSpec(recording))(() => ({
+        test: Object.assign(
+            (_, fn) => {
+                run = fn;
+            },
+            { skip: () => {} },
+        ),
+        expect,
+    }));
+    await run({ page });
+    assert.equal(
+        await page.locator('body').getAttribute('data-picked'),
+        await page.locator('tbody tr').last().getAttribute('data-row-key'),
+    );
+});

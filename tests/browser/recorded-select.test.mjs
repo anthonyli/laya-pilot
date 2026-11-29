@@ -429,3 +429,63 @@ test('recorded options ignore icon names, hidden glyph text and layout-visible a
     await run({ page });
     assert.equal(await page.locator('body').getAttribute('data-history'), '/flag/greece/icon');
 });
+
+test('Category captures semantic menu choices and random replay commits an enabled leaf', async (t) => {
+    const html = `<div role="dialog"><div class="tntd-form-item">
+      <div class="tntd-form-item-label"><label>Category</label></div>
+      <div class="tntd-select tntd-cascader"><div class="tntd-select-selector">
+        <input id="catalogPath" role="combobox" readonly aria-controls="catalogPath_list" aria-expanded="false">
+      </div></div></div></div>
+      <div class="tntd-select-dropdown tntd-cascader-dropdown" hidden>
+        <div class="tntd-cascader-menus"><ul role="menu">
+          <li role="menuitemcheckbox" class="tntd-cascader-menu-item-expand"><span>Default</span></li>
+          <li role="menuitemcheckbox" aria-disabled="true">Disabled</li>
+        </ul></div></div>
+      <script>
+      const popup=document.querySelector('.tntd-select-dropdown');
+      const field=document.querySelector('input');
+      field.parentElement.onclick=()=>{field.setAttribute('aria-expanded','true');popup.hidden=false};
+      popup.onclick=e=>{
+        const pick=e.target.closest('li').textContent;
+        if(pick==='Default'){
+          const child=document.createElement('ul');
+          child.setAttribute('role','menu');
+          child.innerHTML='<li role="menuitemcheckbox"><span>Leaf A</span></li><li role="menuitemcheckbox">Leaf B</li>';
+          setTimeout(()=>popup.firstElementChild.append(child),60);
+        }else if(pick!=='Disabled'){field.value=pick;popup.hidden=true;field.setAttribute('aria-expanded','false')}
+      };</script>`;
+    const url = await servePage(t, html);
+    const capture = await captureRecording({
+        url,
+        playwright: { chromium },
+        headless: true,
+        async onReady(page) {
+            await page.getByRole('combobox').click();
+            await page.getByText('Default', { exact: true }).click();
+            await page.getByText('Leaf A', { exact: true }).click();
+            await page.getByRole('button', { name: '完成录制' }).click();
+        },
+    });
+    const picks = capture.actions.filter((a) => a.target?.locator === 'selectOption');
+    assert.deepEqual(
+        picks.map((a) => [a.target.field.name, a.target.name]),
+        [
+            ['Category', 'Default'],
+            ['Category', 'Leaf A'],
+        ],
+    );
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.goto(url);
+    const engine = new Engine(page, null, {
+        url,
+        origins: [new URL(url).origin],
+        delay: 0,
+        assertTimeout: 1500,
+        decisionStrategy: 'fallback',
+    });
+    await engine.step('在弹窗中点击「Category」字段的下拉框');
+    await engine.step('在弹窗的「Category」字段下拉框中选择任一可用选项');
+    assert.match(await page.getByRole('combobox').inputValue(), /^Leaf [AB]$/);
+});

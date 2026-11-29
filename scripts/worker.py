@@ -74,8 +74,17 @@ def read_excel(filename):
 
 
 def _read_sheets(wb, cases, warnings, merges):
+    recorded_pages = []
     for sheet in wb:
+        if sheet.title == '表单校验候选' and next(sheet.values, ())[:3] == ('页面', '表单', '字段'):
+            # Review notes for the tester. They are not executable cases.
+            continue
         if sheet.title == '录制页面' and next(sheet.values, ()) == ('访问顺序', '页面 URL'):
+            recorded_pages = [
+                url
+                for index, url in sheet.values
+                if isinstance(index, int) and isinstance(url, str)
+            ]
             continue
         mapping = None
         for rowno, row in enumerate(sheet.iter_rows(), 1):
@@ -172,7 +181,7 @@ def _read_sheets(wb, cases, warnings, merges):
             warnings.append(f'{sheet.title}:前15行找不到步骤与预期结果表头，未读取')
     for case in cases:
         case.pop('_supplied_identity', None)
-    return {'cases': cases, 'warnings': warnings}
+    return {'cases': cases, 'warnings': warnings, 'recordedPages': recorded_pages}
 
 
 agent = None

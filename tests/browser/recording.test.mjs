@@ -610,3 +610,106 @@ test(
         );
     },
 );
+
+test('new form recordings export deduplicated validation candidates for untouched fields', async (t) => {
+    const server = http.createServer((req, res) =>
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`
+        <form aria-label="指标"><label>指标名称<input required minlength="2" maxlength="12"></label>
+        <label>计数<input type="number" min="1" max="20"></label><label>Email<input type="email"></label>
+        <label>密钥<input type="password" required></label><button type="button">Preview</button></form>`),
+    );
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+        server.closeAllConnections();
+        return new Promise((resolve) => server.close(resolve));
+    });
+    const url = `http://127.0.0.1:${server.address().port}/metrics`;
+    const recording = await captureRecording({
+        url,
+        playwright: { chromium },
+        headless: true,
+        async onReady(page) {
+            await page.getByRole('button', { name: 'Preview' }).click();
+            await page.getByRole('button', { name: '完成录制' }).click();
+        },
+    });
+    const generated = generateRecordedCases(recording);
+    assert.deepEqual(
+        generated.formCandidates.map((c) => [c.field, c.scenario]),
+        [
+            ['指标名称', '必填'],
+            ['指标名称', '最短长度'],
+            ['指标名称', '最长长度'],
+            ['指标名称', '重复值'],
+            ['计数', '最小值'],
+            ['计数', '最大值'],
+            ['Email', '格式'],
+        ],
+    );
+    assert.deepEqual(
+        generateRecordedCases(recording, { splitCases: true }).formCandidates,
+        generated.formCandidates,
+    );
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'fa-form-candidates-'));
+    t.after(() => fs.rm(temp, { recursive: true, force: true }));
+    const spec = path.join(temp, 'recording.spec.cjs'),
+        book = path.join(temp, 'recording.xlsx');
+    await fs.writeFile(spec, attachRecordedCases(renderRecordingSpec(recording), generated));
+    const python = process.env.LAYA_TEST_PYTHON || 'python3';
+    await exportRecording(spec, book, python);
+    const { stdout } = await exec(python, [
+        '-c',
+        "import sys, openpyxl; s=openpyxl.load_workbook(sys.argv[1])['表单校验候选']; print(s.max_row, s['C2'].value, s['D2'].value)",
+        book,
+    ]);
+    assert.equal(stdout.trim(), '8 指标名称 必填');
+    const report = path.join(temp, 'report.html');
+    const { writeRecordingReport } = await import('../../scripts/lib/run-index.mjs');
+    await writeRecordingReport(report, generated);
+    assert.match(await fs.readFile(report, 'utf8'), /待确认的预期.*指标名称.*必填/s);
+});
+
+test('a module redirected to login is entered right after sign-in, without login steps', async (t) => {
+    const server = http.createServer((req, res) => {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        if (req.url === '/module' || req.url === '/app') {
+            if (!req.headers.cookie?.includes('session=ok')) {
+                res.writeHead(302, { Location: '/login' }).end();
+                return;
+            }
+            res.end(
+                req.url === '/module'
+                    ? '<h1>Module</h1><button role="tab">Run Area</button>'
+                    : '<h1>Landing</h1><a href="/module">Module</a>',
+            );
+            return;
+        }
+        res.end(`<form onsubmit="event.preventDefault();document.cookie='session=ok; path=/';location.href='/app'">
+            <input aria-label="Account"><input type="password"><button>Login</button></form>`);
+    });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    t.after(async () => {
+        server.closeAllConnections();
+        await new Promise((ok) => server.close(ok));
+    });
+    const module = `http://127.0.0.1:${server.address().port}/module`;
+    const recording = await captureRecording({
+        playwright: { chromium },
+        url: module,
+        headless: true,
+        async onReady(page) {
+            await page.getByLabel('Account').fill('tester');
+            await page.locator('input[type=password]').fill('fixture-only');
+            await page.getByRole('button', { name: 'Login' }).click();
+            await page.waitForURL('**/module', { timeout: 10000 });
+            await page.getByRole('tab', { name: 'Run Area' }).waitFor();
+            await page.getByRole('tab', { name: 'Run Area' }).click();
+            await page.getByRole('button', { name: '完成录制' }).click();
+        },
+    });
+    assert.equal(recording.url, module);
+    assert.deepEqual(recording.pages, [module]);
+    const steps = generateRecordedCases(recording).cases.flatMap((item) => lines(item.steps));
+    assert.equal(steps[0], `打开网址 ${module}`);
+    assert.ok(!steps.some((step) => /Account|Login|待补录/.test(step)), steps.join('\n'));
+});

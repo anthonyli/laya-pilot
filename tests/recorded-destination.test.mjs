@@ -7,6 +7,7 @@ import {
     restoreNavigationDestinations,
     recordedBusinessEntry,
     assessNavigationHealth,
+    canReuseSplitRecordingPage,
 } from '../scripts/lib/recording-cases.mjs';
 
 const origin = 'https://navigation.example.test';
@@ -28,6 +29,50 @@ const next = {
         recordedScene: { kind: 'create', previous: 'REC-001', account: 'tester', url: end },
     }),
 };
+
+test('split case handoff requires a completed recorded navigation or its verified new row', () => {
+    const from = {
+        id: 'REC-001',
+        sheet: '测试用例',
+        url: start,
+        steps: `打开网址 ${start}\n点击「Reports」链接`,
+        stepsCompleted: true,
+        status: '通过',
+        actions: [{ action: 'click', url: end }],
+        assertions: [{ kind: 'url', status: '通过' }],
+    };
+    const to = {
+        id: 'REC-002',
+        sheet: from.sheet,
+        url: end,
+        steps: `打开网址 ${end}\n切换到「Edit」区域`,
+    };
+    const pages = [start, end];
+    const reuse = (overrides = {}, target = to, url = end, history = pages) =>
+        canReuseSplitRecordingPage({ ...from, ...overrides }, target, url, history, origin);
+    assert.equal(reuse(), true);
+    assert.equal(reuse({}, to, end + '#elsewhere'), false);
+    assert.equal(reuse({}, to, end, []), false);
+    assert.equal(reuse({ status: '失败' }), false);
+    assert.equal(reuse({ stepsCompleted: false }), false);
+    assert.equal(reuse({ steps: '点击「Save」按钮' }), false);
+    assert.equal(reuse({}, { ...to, id: 'REC-003' }), false);
+    assert.equal(reuse({}, { ...to, steps: `打开网址 ${start}\n切换到「Edit」区域` }), false);
+    assert.equal(reuse({ actions: [{ url: start }] }), false);
+    assert.equal(canReuseSplitRecordingPage(null, to, end, pages, origin), false);
+
+    const saved = { ...from, url: end, assertions: [{ kind: 'recorded-create', status: '通过' }] };
+    const dependent = { ...to, steps: `打开网址 ${end}\n点击本轮刚新增记录的「details」操作图标` };
+    assert.equal(canReuseSplitRecordingPage(saved, dependent, end, pages, origin), false);
+    assert.equal(
+        canReuseSplitRecordingPage(saved, dependent, end, pages, origin, { key: 'A', url: start }),
+        false,
+    );
+    assert.equal(
+        canReuseSplitRecordingPage(saved, dependent, end, pages, origin, { key: 'A', url: end }),
+        true,
+    );
+});
 
 test('new recordings derive target URL and final selected area only from pure navigation', () => {
     const click = (role, name, from, to) => ({

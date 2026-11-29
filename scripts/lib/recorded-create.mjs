@@ -241,6 +241,13 @@ export function compareCreateStates(before, after) {
             }
             return {
                 status: '通过',
+                ...(matching[0].rowKey && {
+                    createdRecord: {
+                        key: matching[0].rowKey,
+                        url: after.url,
+                        identity: before.fields[identity][0],
+                    },
+                }),
                 reason: `记录总数由 ${original.total} 增至 ${current.total}，已找到与本次表单${keys.includes('id') ? '标识' : '名称'}匹配的唯一新行。`,
             };
         }
@@ -374,4 +381,33 @@ export async function verifyCreateClick(
         page.off('requestfailed', failed);
         page.off('response', finish);
     }
+}
+
+// Fixed operation columns may render a second copy of the same keyed row.
+export async function clickCreatedRowIcon(page, record, icon, timeout = 5000) {
+    if (!record?.key || !record.identity || page.url() !== record.url)
+        throw Error('当前页面缺少本轮已验证的新增记录，无法执行行操作。');
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,79}$/.test(icon)) throw Error('操作图标标识无效。');
+    const key = await page.evaluate((value) => CSS.escape(value), record.key);
+    const rows = page
+        .locator(`tr[data-row-key="${key}"],[role=row][data-row-key="${key}"]`)
+        .filter({ visible: true });
+    const value = record.identity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const identityText = new RegExp(
+        '^(?:(?:Identification|ID|Identifier|标识|编号)\\s*[:：]\\s*)?' + value + '$',
+        'i',
+    );
+    const primary = rows.filter({ has: page.getByText(identityText) });
+    await primary.first().waitFor({ state: 'visible', timeout });
+    if ((await primary.count()) !== 1) throw Error('新增记录的业务标识不能唯一定位。');
+    const wrapper = primary.locator(
+        'xpath=ancestor::*[contains(concat(" ",normalize-space(@class)," ")," ant-table-wrapper ")][1]',
+    );
+    const fixed = wrapper
+        .locator('.ant-table-fixed-right')
+        .locator(`tr[data-row-key="${key}"]`)
+        .filter({ visible: true });
+    const owner = (await fixed.count()) === 1 ? fixed : primary;
+    const target = owner.locator(`[aria-label="icon: ${icon}"]`).filter({ visible: true });
+    await target.click({ timeout });
 }

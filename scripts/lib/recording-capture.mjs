@@ -11,6 +11,7 @@ import {
     pageRoute,
     saveAuthState,
 } from './auth-state.mjs';
+import { readCreateState, compareCreateStates } from './recorded-create.mjs';
 import { randomBytes } from 'node:crypto';
 import { resolveUiAdapters, validateUiAdapterSelectors } from './ui-adapters.mjs';
 import { selectOptionName } from './ui-adapter-select.mjs';
@@ -64,6 +65,7 @@ function installRecorder(
         dialogSelector,
         cardTitleSelector,
         selectMarkup,
+        createUi,
     },
     iconOwner,
     declaredIconName,
@@ -74,6 +76,8 @@ function installRecorder(
     editorKeys,
     treeNodePath,
     readNavigationIconClass,
+    readCreateState,
+    compareCreateStates,
 ) {
     if (location.origin !== origin || globalThis[snapshotKey]) return;
     const actionControls =
@@ -277,6 +281,34 @@ function installRecorder(
             secretField.test(element.name || '')
         );
     }
+    function validationRules(element) {
+        if (
+            element.matches(':disabled,[aria-disabled=true]') ||
+            (element.readOnly && !element.matches('[role=combobox]'))
+        )
+            return;
+        const item = element.closest(selectMarkup.item);
+        const required =
+            element.required ||
+            element.matches('[aria-required=true]') ||
+            item?.matches('.is-required') ||
+            item?.querySelector(
+                'label.ant-form-item-required,label.tntd-form-item-required,[aria-required=true]',
+            );
+        const rules = {};
+        if (required) rules.required = true;
+        for (const key of ['min', 'max', 'minlength', 'maxlength', 'pattern']) {
+            const value = element.getAttribute(key);
+            if (value && value.length <= 160) rules[key] = value;
+        }
+        if (['email', 'url'].includes(element.type)) rules.type = element.type;
+        if (Object.keys(rules).length || item || element.form || element.closest(dialogSelector)) {
+            rules.form = scopeName(
+                element.form || element.closest(dialogSelector) || item || element.parentElement,
+            );
+            return rules;
+        }
+    }
     function headers(table) {
         return visibleElements(table, 'th:not([scope=row]), [role=columnheader]')
             .filter((element) => element.closest(tableSelector) === table)
@@ -359,10 +391,14 @@ function installRecorder(
             messages,
             fields: visibleElements(document, 'input:not([type=hidden]), textarea, select')
                 .slice(0, 30)
-                .map((element) => ({ element, target: identify(element) }))
-                .filter(({ element, target }) => target && !privateField(element, target))
+                .map((element) => ({
+                    element,
+                    target: identify(element) || { name: formItemLabel(element, selectMarkup) },
+                }))
+                .filter(({ element, target }) => target.name && !privateField(element, target))
                 .map(({ element, target }) => ({
                     name: target.name,
+                    validation: validationRules(element),
                     ...(entered.has(element) && {
                         value: String(element.value || '').slice(0, 500),
                     }),
@@ -438,9 +474,15 @@ function installRecorder(
                 return false;
             const optionName = selectOptionName;
             const name = optionName(option);
-            if (!name || option.closest('[aria-disabled=true]')) return false;
+            if (
+                !option.getClientRects().length ||
+                option.closest('[inert],[aria-hidden=true],[aria-disabled=true]') ||
+                getComputedStyle(option).visibility !== 'visible'
+            )
+                return false;
             const popup = option.closest(selectMarkup.popup) || option.closest('[role=listbox]');
             if (
+                name &&
                 visibleElements(popup, selectMarkup.option).filter((el) => optionName(el) === name)
                     .length !== 1
             ) {
@@ -451,6 +493,11 @@ function installRecorder(
                 return true;
             }
             const target = targetFor(option, { role: 'option', name, locator: 'selectOption' });
+            if (
+                option.matches('[aria-haspopup=true],[aria-expanded]') ||
+                [...option.classList].some((c) => c.endsWith('-cascader-menu-item-expand'))
+            )
+                target.branch = true;
             if (field && field.control.isConnected) {
                 const aria = field.control.matches('[aria-controls],[aria-owns]')
                     ? field.control
@@ -476,6 +523,11 @@ function installRecorder(
                     target.field = field.target;
                     openedField = field;
                 }
+            }
+            if (!name) {
+                if (!target.field || target.branch || target.field.row || target.rowAmbiguous)
+                    return false;
+                target.anyOption = true;
             }
             if (!target.field) {
                 const scope =
@@ -537,8 +589,15 @@ function installRecorder(
         openedField = { control: controls[0], item, target };
         return true;
     }
+    let beforeSave;
     function emit(action, before = state()) {
         void globalThis[binding]({ ...action, before }).catch(() => {});
+        if (
+            action.kind === 'click' &&
+            action.target?.role === 'button' &&
+            /^(save|submit|保存|提交|保存并关闭)$/i.test(action.target.name)
+        )
+            beforeSave = readCreateState(createUi);
     }
     // Passwords travel only over the private binding. A committed field edit is staged
     // in memory before navigation. Only a trusted submission can claim that draft.
@@ -880,6 +939,21 @@ function installRecorder(
                 if (name) editorAction({ type: 'suggest', name }, editor);
                 else emit({ kind: 'unsupported', reason: '编辑器控件没有可回放的位置或名称。' });
                 return;
+            }
+            const iconElement = path[0].closest('[aria-label^="icon: "]');
+            const rowKey = iconElement
+                ?.closest('tr[data-row-key],[role=row][data-row-key]')
+                ?.getAttribute('data-row-key');
+            const iconToken = iconElement?.getAttribute('aria-label').slice(6);
+            if (beforeSave && rowKey && /^[a-zA-Z][a-zA-Z0-9_-]{0,79}$/.test(iconToken)) {
+                const proof = compareCreateStates(beforeSave, readCreateState(createUi));
+                if (proof.createdRecord?.key === rowKey) {
+                    emit({
+                        kind: 'click',
+                        target: { locator: 'createdRowIcon', role: 'button', name: iconToken },
+                    });
+                    return;
+                }
             }
             if (recordSelectClick(path[0])) return;
             const controlName = element && identify(element)?.name;
@@ -1502,8 +1576,9 @@ export async function captureRecording({
             dialogSelector: ui.dialog,
             cardTitleSelector: ui.cardTitle,
             selectMarkup: selectSelectors(ui),
+            createUi: ui,
         };
-        const recorderScript = `(${installRecorder})(${JSON.stringify(recorderOptions)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass})`;
+        const recorderScript = `(${installRecorder})(${JSON.stringify(recorderOptions)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates})`;
         await context.addInitScript({ content: recorderScript });
         const pages = [];
         page.on('framenavigated', (frame) => {

@@ -125,7 +125,13 @@ async function recordExcel(url, output, options, channel, storageState) {
         mode: 0o600,
     });
     try {
-        await converter.writeRecordedCases(generated.cases, excel, options.python, generated.pages);
+        await converter.writeRecordedCases(
+            generated.cases,
+            excel,
+            options.python,
+            generated.pages,
+            generated.formCandidates,
+        );
     } catch (error) {
         printPanel(
             'Record',

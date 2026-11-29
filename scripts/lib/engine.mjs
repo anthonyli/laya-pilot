@@ -35,6 +35,7 @@ import {
     readCreateState,
     compareCreateStates,
     verifyCreateClick,
+    clickCreatedRowIcon,
 } from './recorded-create.mjs';
 import { verifyRecordedDestination } from './recorded-destination.mjs';
 import { findDialogCard } from './recorded-card.mjs';
@@ -513,6 +514,7 @@ export class Engine {
                                         this.config.labels?.[recordedFallback] || recordedFallback;
                                     return actual;
                                 }),
+                            optionGoal === '',
                         );
                         await locator.waitForElementState('visible', { timeout });
                         if (
@@ -1260,7 +1262,18 @@ export class Engine {
         const verb = spec.verb;
         let control;
         let action = verb;
-        if (verb === 'editor') {
+        if (verb === 'createdRowIcon') {
+            if (!this.config.allowWrite)
+                throw new Halt('写入未启用', '录制的新增记录操作需要写入授权。');
+            const record = this.createdRecord || this.previousCreatedRecord;
+            if (!record?.key)
+                throw new Halt(
+                    '依赖前序新增',
+                    '这一步要操作前一条用例新增的记录，本轮还没有已验证的新增记录。请整份回放，或与前一条新增用例一起回放。',
+                );
+            await clickCreatedRowIcon(this.page, record, spec.target, this.config.pageTimeout);
+            control = { name: spec.target, role: 'button' };
+        } else if (verb === 'editor') {
             await replayEditorOperation(
                 this.page,
                 spec.operation,
@@ -1350,6 +1363,45 @@ export class Engine {
                     throw error;
                 }
                 this.verifiedCreate = result;
+                this.createdRecord = result.createdRecord;
+            } else if (spec.responsePath) {
+                if (!this.config.allowWrite) throw new Halt('写入未启用', '提交操作需要写入授权。');
+                const origin = new URL(this.page.url()).origin;
+                const [response, clicked] = await Promise.all([
+                    this.page.waitForResponse(
+                        (response) => {
+                            const endpoint = new URL(response.url());
+                            return (
+                                response.request().method() === 'POST' &&
+                                endpoint.origin === origin &&
+                                endpoint.pathname === spec.responsePath
+                            );
+                        },
+                        { timeout: this.config.pageTimeout || 10000 },
+                    ),
+                    click(),
+                ]);
+                const body = await response.json().catch(() => null);
+                const value = spec.responseField
+                    .split('.')
+                    .reduce(
+                        (object, key) =>
+                            object && Object.hasOwn(object, key) ? object[key] : undefined,
+                        body,
+                    );
+                if (!response.ok() || body?.success === false || value !== true)
+                    throw new Halt(
+                        '提交结果未通过',
+                        `接口 ${spec.responsePath} 未返回预期的业务成功字段 ${spec.responseField}。`,
+                    );
+                control = clicked;
+                this.events.push({
+                    phase: this.phase,
+                    action: 'response-check',
+                    text,
+                    status: '通过',
+                    reason: `POST ${spec.responsePath} · ${response.status()} · ${spec.responseField}=true`,
+                });
             } else control = await click();
             if (spec.recordedRole === 'navIcon') {
                 await this.page
@@ -1838,6 +1890,9 @@ export class Engine {
     ) {
         // Skip one reload of the page startup already opened; its observations carry over.
         this.pristine = !!startup;
+        this.previousCreatedRecord = this.completedCreatedRecord;
+        this.completedCreatedRecord = null;
+        this.createdRecord = null;
         this.current = c;
         this.actions = 0;
         this.caseStepLimit = useRecordedStepCount
@@ -2221,6 +2276,7 @@ export class Engine {
         }
         await Promise.all([...this.fieldMatches.values()].map((field) => field.handle.dispose()));
         this.fieldMatches.clear();
+        if (result.status === '通过') this.completedCreatedRecord = this.createdRecord;
         this.pristine = false;
         result.duration_ms = Math.round(performance.now() - started);
         return result;
