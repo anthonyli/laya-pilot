@@ -185,8 +185,16 @@ export class Laya {
         });
         readline.createInterface({ input: this.proc.stdout }).on('line', (s) => {
             try {
-                const r = JSON.parse(s),
-                    p = this.pending.get(r.id);
+                const r = JSON.parse(s);
+                if (r.modelProgress === 'loading') {
+                    console.log('正在加载本地决策模型，首次调用需要一些时间，加载完成后会自动继续。');
+                    return;
+                }
+                if (r.modelProgress === 'ready') {
+                    console.log('本地决策模型已就绪，继续回放。');
+                    return;
+                }
+                const p = this.pending.get(r.id);
                 if (p) {
                     this.pending.delete(r.id);
                     clearTimeout(p.timer);

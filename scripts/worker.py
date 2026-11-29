@@ -224,12 +224,17 @@ for line in sys.stdin:
         else:
             if agent is None:
                 start = time.perf_counter()
+                desktop_progress = os.environ.get('LAYA_DESKTOP_MODEL_PROGRESS') == '1'
+                if desktop_progress:
+                    print('{"modelProgress":"loading"}', flush=True)
                 with contextlib.redirect_stdout(sys.stderr):
                     import laya, torch
 
                     torch.set_num_threads(4)
                     agent = laya.load(req['model'], device='cpu')
                 load_ms = round((time.perf_counter() - start) * 1000, 2)
+                if desktop_progress:
+                    print('{"modelProgress":"ready"}', flush=True)
             if req['action'] == 'load':
                 result = {'load_ms': load_ms, 'device': 'cpu'}
             elif req['action'] == 'decide':

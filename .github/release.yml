@@ -1,0 +1,8 @@
+changelog:
+  categories:
+    - title: 新功能与体验改进
+      labels: [enhancement, feature]
+    - title: 问题修复
+      labels: [bug, fix]
+    - title: 其他变更
+      labels: ['*']

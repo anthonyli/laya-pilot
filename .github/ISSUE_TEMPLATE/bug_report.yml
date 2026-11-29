@@ -1,0 +1,87 @@
+name: 缺陷报告
+description: "按 Falcon 的复现流程记录问题、固定版本、复现、验证边界与回归建议。"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        标题请直接描述「触发条件 + 错误行为或影响」，不要使用 commit 前缀。
+        只填写实际观察和执行过的验证，未知信息请明确写「未知 / 未验证」。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题
+      description: 说明触发条件、受影响入口、用户影响及发生频率；如建议优先级，请说明理由。
+      placeholder: 在什么情况下，发生了什么，影响了哪些操作或数据？哪些情况不受影响？
+    validations:
+      required: true
+  - type: textarea
+    id: baseline
+    attributes:
+      label: 基线与定位
+      description: 提供固定 commit SHA、版本或访问地址与时间，以及相关环境。知道源码位置时附固定提交的文件和行号链接，不使用会漂移的 main 链接。
+      placeholder: |
+        - 问题版本 / commit：
+        - 对照版本（如有）：
+        - 入口（桌面 / CLI / skill）、芯片架构、系统、浏览器或 Node 版本：
+        - 源码定位（如已定位）：
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 最小复现
+      description: 给出可独立执行的步骤；需要夹具时提供合成 HTML、脚本或测试链接及运行命令。避免提交真实业务工作簿、凭据或个人信息。
+      placeholder: |
+        前置条件与合成夹具：
+        1. ...
+        2. ...
+        3. ...
+        运行命令（如适用）：
+        若尚不能稳定复现，请说明已尝试步骤和频率。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 预期与实际结果
+      description: 分别描述应有行为和实际结果；可附关键输出、截图或断言。不要用推测的原因替代观察结果。
+      placeholder: |
+        预期：
+        实际：
+        关键输出 / 截图 / 断言：
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: 已执行验证与边界
+      description: 写明实际运行的版本、命令、环境与结果；区分源码分析、隔离测试、真实浏览器和线上验收。未验证的入口、设备和格式须明确列出。
+      placeholder: |
+        已执行：
+        - 版本、环境、命令及结果：
+        - 对照组 / 重复次数（如有）：
+        未执行或尚未确认：
+        - ...
+        若已有修复：修复提交及验证结果，是否已合入 / 发布。
+    validations:
+      required: true
+  - type: textarea
+    id: fix
+    attributes:
+      label: 修复建议与回归
+      description: 如已有判断，说明建议修改、必须保留的行为和应增加的回归场景；尚未定位可以留空。
+      placeholder: |
+        建议方向及依据：
+        必须保留的行为：
+        回归场景与通过条件：
+  - type: textarea
+    id: related
+    attributes:
+      label: 去重核对
+      description: 搜索已有 issue 和 PR（含已关闭记录），列出相关编号及本问题的区别。只描述实际核对范围，不声称未做过的全面检查。
+      placeholder: |
+        核对范围 / 搜索词：
+        相关 issue / PR 及区别：
+        已有修复 PR（如有）：
+    validations:
+      required: true
