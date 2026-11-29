@@ -218,6 +218,39 @@ export async function chooseNativeOption(select, choose, useRecordedFallback, ti
     return value;
 }
 
+// Read the active ancestry from this option's own popup before clicking closes it.
+export function cascaderOption(el) {
+    const popup = el.closest(
+        '.ant-cascader-menus,.tntd-cascader-menus,.ant-cascader-dropdown,.tntd-cascader-dropdown',
+    );
+    if (!popup) return null;
+    const columnSelector = '[role=menu],.ant-cascader-menu,.tntd-cascader-menu';
+    const columns = [...popup.querySelectorAll(columnSelector)].filter(
+        (n) => n.getClientRects().length,
+    );
+    const level = columns.indexOf(el.closest(columnSelector));
+    if (level < 0) return null;
+    const active =
+        '.ant-cascader-menu-item-active,.tntd-cascader-menu-item-active,[aria-expanded=true],[aria-selected=true]';
+    const ancestors = [];
+    for (const column of columns.slice(0, level)) {
+        const selected = [...column.querySelectorAll(active)].filter(
+            (item) => item.closest(columnSelector) === column && item.getClientRects().length,
+        );
+        if (selected.length !== 1) return null;
+        const item = selected[0];
+        ancestors.push((item.title || item.getAttribute('aria-label') || item.innerText).trim());
+    }
+    const branch = el.matches(
+        '.ant-cascader-menu-item-expand,.tntd-cascader-menu-item-expand,[aria-haspopup=true],[aria-expanded]',
+    );
+    return {
+        ancestors,
+        branch,
+        expanded: branch && el.matches(active) && level + 1 < columns.length,
+    };
+}
+
 // Only committed values exposed by the trigger count. Search text, placeholder
 // text and options merely present in an open popup are not selection evidence.
 export function committedSelection(el, expected) {
@@ -228,8 +261,23 @@ export function committedSelection(el, expected) {
             '.ant-select-selection-selected-value,.ant-select-selection-item,.ant-select-selection__choice__content,.tntd-rc-select-selection-item,.tntd-select-selection-item,.el-select__selected-item:not(.is-transparent),.ant-cascader-picker-label,.tntd-cascader-picker-label',
         ),
     ].filter((n) => n.getClientRects().length && getComputedStyle(n).visibility === 'visible');
+    const matches = (value) => {
+        const label = clean(value);
+        if (label === wanted) return true;
+        if (!expected.ancestors?.length) return false;
+        const parts = label.split(/\s*\/\s*/);
+        return (
+            parts.length === expected.ancestors.length + 1 &&
+            parts.at(-1) === wanted &&
+            expected.ancestors.every((part, i) => clean(part) === parts[i])
+        );
+    };
     if (markers.length)
-        return markers.some((n) => [n.innerText, n.title].some((v) => clean(v) === wanted))
+        return markers.some((n) =>
+            expected.ancestors?.length
+                ? matches(n.innerText || n.title)
+                : [n.innerText, n.title].some(matches),
+        )
             ? 'matched'
             : 'different';
     if (el instanceof HTMLSelectElement)
@@ -237,7 +285,7 @@ export function committedSelection(el, expected) {
             ? 'matched'
             : 'different';
     const input = el.matches('input[readonly]') ? el : el.querySelector('input[readonly]');
-    if (input?.value) return clean(input.value) === wanted ? 'matched' : 'different';
+    if (input?.value) return matches(input.value) ? 'matched' : 'different';
     if (
         !el.querySelector(
             '[role=listbox],[role=option],[role=tree],[role=menu],input:not([readonly])',
@@ -245,7 +293,7 @@ export function committedSelection(el, expected) {
         !(el instanceof HTMLInputElement)
     ) {
         const shown = clean(el.innerText);
-        if (shown === wanted) return 'matched';
+        if (matches(shown)) return 'matched';
         if (
             typeof expected.before === 'string' &&
             el.getAttribute('aria-expanded') !== 'true' &&

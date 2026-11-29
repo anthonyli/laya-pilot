@@ -516,3 +516,72 @@ test('Excel control selection respects the strategy and never dispatches a faile
         await browser.close();
     }
 });
+
+test('a missing click preserves its evidence, verifies the form before Save and isolates the next case', async () => {
+    const missing = '待补录：可点击元素没有可识别的控件角色。';
+    const form = `<!doctype html><meta charset="utf-8"><button onclick="document.querySelector('dialog').showModal()">Add</button>
+    <table><thead><tr><th>Name</th></tr></thead><tbody><tr data-row-key="old"><td>Old</td></tr></tbody></table>
+    <dialog><label>Name<input id="name" required></label><label>Note<input id="note"></label>
+    <button onclick="document.body.dataset.saved='yes';document.querySelector('tbody').insertAdjacentHTML('beforeend','<tr data-row-key=new><td>New</td></tr>');this.closest('dialog').close()">Save</button></dialog>`;
+    await fixture(async (out, url) => {
+        const browser = await chromium.launch();
+        try {
+            const page = await browser.newPage();
+            const engine = new Engine(page, null, {
+                url,
+                out,
+                origins: [url],
+                data: {},
+                allowWrite: true,
+                runId: 'gap',
+                maxSteps: 15,
+                delay: 0,
+                assertTimeout: 600,
+                pageTimeout: 1500,
+            });
+            const steps = [
+                '点击「Add」按钮',
+                '在弹窗的「Name」输入框中输入「New」',
+                missing,
+                '在弹窗的「Note」输入框中输入「checked」',
+                '在弹窗中点击「Save」按钮并验证新增记录',
+            ];
+            const input = caseInput(url, {
+                steps: steps.join('\n'),
+                expected: '保存后列表新增与本次表单标识匹配的唯一记录',
+                clickSteps: [{ index: 3, step: missing, requests: [] }],
+            });
+            const run = await engine.runCase(input);
+            assert.equal(
+                run.evidence.find((e) => e.index === 3 && e.phase === 'step').status,
+                '未验证',
+            );
+            assert.equal(run.status, '部分验证', run.reason);
+            assert.equal(run.stepsCompleted, false);
+            assert.equal(run.assertions[0].status, '通过', run.reason);
+            assert.equal(engine.completedCreatedRecord?.key, 'new');
+            assert.equal(await page.locator('body').getAttribute('data-saved'), 'yes');
+            for (const variation of [
+                { clickSteps: [] },
+                { clickSteps: [{ index: 3, step: missing, requests: [{ method: 'POST' }] }] },
+                { steps: steps.join('\n').replace('「New」', '「」') },
+                { steps: steps.join('\n').replace('「New」', '「Old」') },
+                { steps: steps.join('\n').replace('「Note」', '「Unknown」') },
+            ]) {
+                await page.goto(url);
+                const blocked = await engine.runCase({ ...input, ...variation });
+                assert.equal(blocked.stepsCompleted, false);
+                assert.match(blocked.reason, /第 3 步未验证/);
+                assert.equal(await page.locator('body').getAttribute('data-saved'), null);
+                assert.equal(engine.completedCreatedRecord, null);
+            }
+            await page.goto(url);
+            const independent = await engine.runCase(
+                caseInput(url, { steps: '点击「Add」按钮', expected: '页面显示「Save」' }),
+            );
+            assert.equal(independent.stepsCompleted, true, independent.reason);
+        } finally {
+            await browser.close();
+        }
+    }, form);
+});

@@ -489,3 +489,48 @@ test('Category captures semantic menu choices and random replay commits an enabl
     await engine.step('在弹窗的「Category」字段下拉框中选择任一可用选项');
     assert.match(await page.getByRole('combobox').inputValue(), /^Leaf [AB]$/);
 });
+
+test('verifies the committed cascader path against its open branch and keeps ordinary slashed labels exact', async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const popup =
+        '<div class="tntd-cascader-menus" id="choices" hidden><ul role="menu"><li class="tntd-cascader-menu-item tntd-cascader-menu-item-active" aria-expanded="true" title="Default">Default</li></ul><ul role="menu"><div class="rc-virtual-list-holder-inner"><li class="tntd-cascader-menu-item" role="menuitemcheckbox">一级</li></div></ul></div>';
+    const html =
+        '<div role="dialog"><label>Category</label><div role="combobox" aria-label="Category" aria-controls="choices" aria-expanded="true" style="min-height:24px"><span class="tntd-select-selection-item" title="一级"></span></div></div>' +
+        popup;
+    const engine = new Engine(page, null, {
+        url: 'http://test.local/',
+        origins: ['http://test.local'],
+        delay: 0,
+        maxSteps: 15,
+        assertTimeout: 150,
+        decisionStrategy: 'off',
+    });
+    async function setup(shown, flat) {
+        await page.setContent(html);
+        await page.evaluate(
+            ({ shown, flat }) => {
+                const choices = document.getElementById('choices');
+                if (flat) {
+                    choices.className = 'ant-select-dropdown';
+                    choices.querySelector('li[role]').setAttribute('role', 'option');
+                }
+                choices.hidden = false;
+                choices.onclick = () => {
+                    document.querySelector('span').innerText = shown;
+                    choices.hidden = true;
+                };
+            },
+            { shown, flat },
+        );
+    }
+    const step = '在弹窗的「Category」字段下拉框中随机选择，无法随机时使用录制值「一级」';
+    await setup('Default / 一级', false);
+    await engine.step(step);
+    await setup('Other / 一级', false);
+    await assert.rejects(() => engine.step(step), /未确认选中/);
+    await setup('Default / 一级', true);
+    await page.locator('span').evaluate((el) => el.removeAttribute('title'));
+    await assert.rejects(() => engine.step(step), /未确认选中/);
+});

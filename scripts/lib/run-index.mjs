@@ -320,6 +320,12 @@ export function assess(view, { interrupted = false } = {}) {
     else if (signals.some((s) => s.level === 'bad')) verdict = { level: 'bad', text: '未通过' };
     else if (allSkipped) verdict = { level: 'warn', text: '未执行' };
     else if (flaky) verdict = { level: 'warn', text: '结果不稳定，需要复核' };
+    else if (
+        cases.some((c) =>
+            c.timeline?.some((e) => e.label?.startsWith('步骤') && e.status === '未验证'),
+        )
+    )
+        verdict = { level: 'warn', text: '录制步骤待复核' };
     else if (signals.some((s) => s.level === 'warn'))
         verdict = { level: 'warn', text: '通过，但需要复核' };
     else verdict = { level: 'ok', text: '通过，证据完整' };

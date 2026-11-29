@@ -1,3 +1,4 @@
+import { MissingClickReview, missingClick } from './replay-missing-click.mjs';
 import { selectOptionChoices } from './ui-adapter-select.mjs';
 import {
     awaitReplayLogin,
@@ -21,6 +22,7 @@ import {
 import {
     chooseReplayName,
     chooseNativeOption,
+    cascaderOption,
     committedSelection,
     replayInteger,
     resolveReplayField,
@@ -55,6 +57,7 @@ import {
     safeUrl,
 } from './diagnostics.mjs';
 import {
+    describe,
     Halt,
     isAreaSwitch,
     expectation,
@@ -314,7 +317,7 @@ export class Engine {
             requested,
             kind,
             this.selectMarkup,
-            this.laya,
+            this.review?.steps.length ? null : this.laya,
             this.config,
             { case: this.current?.key, step: this.actions },
             previous,
@@ -413,7 +416,8 @@ export class Engine {
                 roles = isAreaSwitch({ role: 'button', name: actual })
                     ? ['tab', ...roles]
                     : ['tab'];
-            const preferModel = this.config.decisionStrategy === 'model-first';
+            const preferModel =
+                !this.review?.steps.length && this.config.decisionStrategy === 'model-first';
             const meta = { case: this.current?.key, step: this.actions };
             if (
                 preferModel &&
@@ -705,6 +709,15 @@ export class Engine {
                 recordedRole === 'fieldOption'
                     ? await found.opener.innerText({ timeout: 250 }).catch(() => undefined)
                     : undefined;
+            const cascade =
+                recordedRole === 'fieldOption'
+                    ? await found.locator.evaluate(cascaderOption)
+                    : null;
+            const selection = {
+                value: found.control.name,
+                before: previousLabel,
+                ancestors: cascade?.ancestors,
+            };
             const opensLink = found.nextLink && (await found.nextLink.count()) === 0;
             if (recordedRole === 'fieldSelect')
                 await clickRecordedSelectTrigger(found.locator, this.selectMarkup);
@@ -714,13 +727,14 @@ export class Engine {
             // Keep the configured pacing for explicit --delay and opaque controls.
             const state = async () => {
                 if (opensLink && (await found.nextLink.count()) === 1) return 'matched';
+                if (
+                    cascade?.branch &&
+                    (await found.locator.evaluate(cascaderOption).catch(() => null))?.expanded
+                )
+                    return 'matched';
                 if (recordedRole === 'fieldOption')
                     return found.opener
-                        .evaluate(
-                            committedSelection,
-                            { value: found.control.name, before: previousLabel },
-                            { timeout: 250 },
-                        )
+                        .evaluate(committedSelection, selection, { timeout: 250 })
                         .catch(() => 'unknown');
                 if (recordedRole !== 'area' && recordedRole !== 'fieldSelect') return 'unknown';
                 const active = await found.locator
@@ -762,6 +776,14 @@ export class Engine {
                             );
                     }
                 } else await this.ready(0);
+                if (!cascade?.branch && this.review) {
+                    if (selected !== 'matched' && this.review.steps.length)
+                        throw new Halt(
+                            '选值未确认',
+                            '待补录点击后无法核实「' + found.field + '」的选值。',
+                        );
+                    this.review.remember('selection', found.field, found.opener, selection);
+                }
                 if (found.optionGoal !== undefined)
                     this.noteOption(found.field, found.optionGoal, found.control.name);
             } else await this.ready(selected === 'matched' ? 0 : undefined);
@@ -1151,6 +1173,7 @@ export class Engine {
             area: this.area,
             moduleRoutes: this.config.moduleRoutes,
         });
+        if (this.review?.steps.length) specs = [describe(text)];
         if (!specs.length)
             specs = await semanticStep(text, snap, this.laya, {
                 meta: { case: this.current?.key },
@@ -1158,6 +1181,7 @@ export class Engine {
                 minMargin: this.config.minMargin,
             });
         for (const spec of specs) {
+            if (this.review?.steps.length) await this.review.allow(this.page, this.ui, spec);
             const uncertain = !['assertStep', 'bindRow', 'bindExactRecord', 'hover'].includes(
                 spec.verb,
             );
@@ -1464,6 +1488,13 @@ export class Engine {
                 await found.locator.fill(verb === 'clear' ? '' : spec.value);
                 if ((await found.locator.inputValue()) !== (verb === 'clear' ? '' : spec.value))
                     throw new Halt('操作未生效', '填写后的实际输入值不一致');
+                if (fieldKind && fieldKind !== 'search')
+                    this.review?.remember(
+                        'input',
+                        spec.target,
+                        found.locator,
+                        verb === 'clear' ? '' : spec.value,
+                    );
                 if (spec.range)
                     this.events.push({
                         phase: this.phase,
@@ -1496,10 +1527,12 @@ export class Engine {
                             }),
                         this.config.assertTimeout,
                     );
+                    this.review?.remember('selection', spec.target, found.locator, value);
                     this.noteOption(spec.target, reason, value);
-                } else if (control.tag === 'select')
+                } else if (control.tag === 'select') {
                     await found.locator.selectOption({ label: spec.value });
-                else {
+                    this.review?.remember('selection', spec.target, found.locator, spec.value);
+                } else {
                     await found.locator.click();
                     await settle(this.page, this.config.delay);
                     const option = await this.chooseTarget(spec.value, 'option');
@@ -1894,6 +1927,7 @@ export class Engine {
         this.completedCreatedRecord = null;
         this.createdRecord = null;
         this.current = c;
+        this.review = lines(c.steps).includes(missingClick) ? new MissingClickReview() : null;
         this.actions = 0;
         this.caseStepLimit = useRecordedStepCount
             ? Math.max(this.config.maxSteps ?? 25, lines(c.steps).length)
@@ -2086,6 +2120,15 @@ export class Engine {
                             replaced = businessEntry.prefix.length;
                             text = `直达录制业务入口 ${businessEntry.url}`;
                             console.log('  ' + text);
+                        } else if (text === missingClick) {
+                            await this.review.mark(this.page, this.ui, index + 1, baseline);
+                            status = '未验证';
+                            this.events.push({
+                                phase: 'step',
+                                action: 'unverified-click',
+                                text,
+                                note: '录制没有留下点击目标。此步未执行，后续操作逐步核对页面。',
+                            });
                         } else await this.step(text, steps[index + 1]);
                     } catch (error) {
                         status = '未完成';
@@ -2215,25 +2258,37 @@ export class Engine {
                         .join('；');
             }
         }
+        const missed = this.review?.steps || [];
+        if (missed.length) result.unverified_steps = missed;
         if (completed) {
             result.status = result.assertions.some((a) => a.status === '失败')
                 ? '失败'
-                : result.assertions.some((a) => a.status === '未验证')
+                : missed.length || result.assertions.some((a) => a.status === '未验证')
                   ? '部分验证'
                   : '通过';
+            const unverified = result.assertions.filter((a) => a.status !== '通过');
             result.category =
                 result.status === '失败'
                     ? '断言不符合预期，需复核'
                     : result.status === '部分验证'
-                      ? '部分预期尚不能自动验证'
+                      ? // Steps ran, but the case itself has no business outcome to check yet.
+                        missed.length
+                          ? '录制点击待复核'
+                          : unverified.every((a) => a.kind === 'business-expectation')
+                            ? '用例缺少业务预期'
+                            : '部分预期尚不能自动验证'
                       : '无';
             result.reason =
                 result.assertions
                     .filter((a) => a.status !== '通过')
                     .map((a) => a.text + '：' + a.reason)
-                    .join('；') || '所有步骤已执行，所有预期断言通过';
+                    .join('；') || (missed.length ? '' : '所有步骤已执行，所有预期断言通过');
         }
-        result.stepsCompleted = completed;
+        if (missed.length) {
+            const reason = '第 ' + missed.join('、') + ' 步未验证：录制未识别点击目标。';
+            result.reason = [reason, result.reason].filter(Boolean).join(' ');
+        }
+        result.stepsCompleted = completed && !missed.length;
         result.actions = this.events;
         result.network_errors = this.failures.slice(failuresAt);
         result.page_navigations = this.navigationCount - navAt;
@@ -2286,7 +2341,16 @@ export class Engine {
         }
         await Promise.all([...this.fieldMatches.values()].map((field) => field.handle.dispose()));
         this.fieldMatches.clear();
-        if (result.status === '通过') this.completedCreatedRecord = this.createdRecord;
+        await this.review?.handle?.dispose();
+        this.review = null;
+        if (
+            result.status === '通过' ||
+            (completed &&
+                missed.length &&
+                result.status === '部分验证' &&
+                result.assertions.some((a) => a.kind === 'recorded-create' && a.status === '通过'))
+        )
+            this.completedCreatedRecord = this.createdRecord;
         this.pristine = false;
         result.duration_ms = Math.round(performance.now() - started);
         // Polling started by a click keeps the tracker busy. The comparison is diagnostic only.
