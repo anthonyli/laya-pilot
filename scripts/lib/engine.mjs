@@ -1,3 +1,4 @@
+import { replayTabs } from './replay-tabs.mjs';
 import { MissingClickReview, missingClick } from './replay-missing-click.mjs';
 import { selectOptionChoices } from './ui-adapter-select.mjs';
 import {
@@ -388,6 +389,7 @@ export class Engine {
             optionGoal,
             recordedFallback,
             nextLink,
+            popupOrigin,
         } = {},
     ) {
         let found;
@@ -682,9 +684,9 @@ export class Engine {
                 role: role || (/「[^」]+」按钮$/.test(step) ? 'button' : undefined),
             });
         }
-        return this.clickTarget(found, step, recordedRole);
+        return this.clickTarget(found, step, recordedRole, popupOrigin);
     }
-    async clickTarget(found, step, recordedRole) {
+    async clickTarget(found, step, recordedRole, popupOrigin) {
         try {
             this.guard(found.control, step);
             if (this.pendingPreconditions?.length && this.isWriteControl(found.control, step))
@@ -694,7 +696,25 @@ export class Engine {
                 );
             if (found.control.href) {
                 const u = new URL(found.control.href, this.page.url());
-                if (!this.config.origins.includes(u.origin))
+                const recordedPopup =
+                    popupOrigin &&
+                    u.origin === popupOrigin &&
+                    (await found.locator.evaluate((el) => {
+                        const link = el.closest('a');
+                        if (!link) return false;
+                        const target =
+                            link.getAttribute('target') ??
+                            link.ownerDocument.querySelector('base[target]')?.target;
+                        return target?.toLowerCase() === '_blank';
+                    }));
+                if (
+                    !this.config.origins.includes(u.origin) &&
+                    !recordedPopup &&
+                    !(
+                        this.activeTabOrigin === u.origin &&
+                        new URL(this.page.url()).origin === u.origin
+                    )
+                )
                     throw new Halt('目标地址超出测试范围', '链接不属于本次配置的测试站点。');
             }
             console.log(
@@ -1253,6 +1273,12 @@ export class Engine {
         if (++this.actions > limit)
             throw new Halt('达到步骤上限', `本用例达到最大操作次数（${limit}），停止继续尝试`);
         console.log('  步骤：' + text);
+        if (spec.verb === 'switchTab') {
+            this.page = await this.selectTab(Number(spec.target), spec.origin);
+            this.activeTabOrigin = spec.origin;
+            configureControlBindings(this.page, this.config.controlBindings);
+            return;
+        }
         if (spec.verb === 'bindRow') {
             await this.bindRow(text);
             return;
@@ -1406,7 +1432,11 @@ export class Engine {
                 spec.recordedRole === 'namedNavIcon' &&
                 nextText.match(/^点击「([^」]+)」链接$/)?.[1];
             const click = () =>
-                this.directClick(spec.target, text, nextLink ? { ...spec, nextLink } : spec);
+                this.directClick(spec.target, text, {
+                    ...spec,
+                    nextLink,
+                    popupOrigin: describe(nextText).origin,
+                });
             if (spec.verifyCreate) {
                 const result = await verifyCreateClick(
                     this.page,
@@ -2078,6 +2108,16 @@ export class Engine {
                         createExpectation,
                     ].join('\n');
                 }
+            }
+            if (this.tabEntry) {
+                this.selectTab.dispose();
+                this.page = this.tabEntry;
+                this.tabEntry = null;
+                this.activeTabOrigin = null;
+            }
+            if (steps.some((step) => describe(step).verb === 'switchTab')) {
+                this.tabEntry = this.page;
+                this.selectTab = replayTabs(this.page);
             }
             if (!steps.length || !expected.length)
                 throw new Halt('用例内容缺失', '需要明确的操作步骤和预期结果');

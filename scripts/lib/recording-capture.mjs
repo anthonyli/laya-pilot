@@ -61,6 +61,7 @@ function installRecorder(
         snapshotKey,
         credentialBinding,
         credentialNonce,
+        loginAsSetup,
         loginPasswordSelector,
         navigationScope,
         iconClassSource,
@@ -593,6 +594,13 @@ function installRecorder(
     }
     let beforeSave;
     const controlClicks = new WeakMap();
+    const formControls = new WeakMap();
+    let nextControl = 0;
+    function controlId(element) {
+        if (!element) return null;
+        if (!formControls.has(element)) formControls.set(element, documentId + ':' + ++nextControl);
+        return formControls.get(element);
+    }
     function emit(action, before = state()) {
         if (
             action.kind === 'click' &&
@@ -604,7 +612,17 @@ function installRecorder(
             window.event?.type === 'click'
                 ? performance.timeOrigin + window.event.timeStamp
                 : controlClicks.get(window.event?.target);
-        void globalThis[binding]({ ...action, before, clickAt }).catch(() => {});
+        const source = window.event?.composedPath()[0];
+        const formControl =
+            loginAsSetup &&
+            source instanceof Element &&
+            source.closest('input,button,[role=button]');
+        return globalThis[binding]({
+            ...action,
+            before,
+            clickAt,
+            loginControl: controlId(formControl),
+        }).catch(() => false);
     }
     // Passwords travel only over the private binding. A committed field edit is staged
     // in memory before navigation. Only a trusted submission can claim that draft.
@@ -722,6 +740,9 @@ function installRecorder(
             key,
             account,
             recipe,
+            ...(loginAsSetup && {
+                controls: [field, password, submit].filter(Boolean).map(controlId),
+            }),
             publicLabels: visibleElements(
                 document,
                 'a[href],[role=tab],h1,h2,[role=heading],button',
@@ -737,6 +758,10 @@ function installRecorder(
         } else emit({ ...action, target }, before);
     }
     globalThis[snapshotKey] = state;
+    if (window === window.top)
+        addEventListener('focus', (event) => {
+            if (event.isTrusted && event.target === window) emit({ kind: 'focusTab' });
+        });
     if (window !== window.top) {
         addEventListener(
             'click',
@@ -1208,9 +1233,15 @@ function installRecorder(
             mark.setAttribute('aria-pressed', String(active));
             mark.textContent = active ? '点击要检查的内容' : '添加检查点';
         });
-        view.querySelector('button:last-child').addEventListener('click', () =>
-            emit({ kind: 'stop' }),
-        );
+        const stop = view.querySelector('button:last-child');
+        stop.addEventListener('click', async () => {
+            stop.disabled = true;
+            stop.textContent = '正在保存…';
+            if (!(await emit({ kind: 'stop' }))) {
+                stop.disabled = false;
+                stop.textContent = '重试完成录制';
+            }
+        });
         const placeTools = () => {
             const parent = document.querySelector('dialog:modal') || document.body;
             if (host.parentElement !== parent) parent.append(host);
@@ -1233,6 +1264,7 @@ export async function captureRecording({
     channel,
     storageState,
     onReady,
+    loginAsSetup = false,
     authRoot,
     user,
     authReset,
@@ -1268,12 +1300,13 @@ export async function captureRecording({
     let authTimer;
     let entryUrl = address.href;
     let account;
+    let verifiedLogin;
     function finish() {
         ending = true;
         wake();
     }
-    function stateAt(value) {
-        if (!value?.url || !recordableUrl(value.url, origin)) return null;
+    function stateAt(value, site = origin) {
+        if (!value?.url || !recordableUrl(value.url, site)) return null;
         return value;
     }
     try {
@@ -1371,6 +1404,11 @@ export async function captureRecording({
                         attempt = undefined;
                         draft = undefined;
                         account = pending.account;
+                        if (loginAsSetup && pending.controls?.length)
+                            verifiedLogin = {
+                                controls: new Set(pending.controls),
+                                landing: recordableUrl(page.url(), origin),
+                            };
                         onAuth('已保存此站点和账号的登录态。');
                     }
                 })
@@ -1383,20 +1421,29 @@ export async function captureRecording({
             return saving;
         };
         if (authRoot) authTimer = setInterval(persistLogin, 350);
+        const tabs = new Map([[page, { number: 1, origin }]]);
+        // A popup may finish authentication on the original project's origin.
+        function captureOrigin(tab, url) {
+            return URL.canParse(url) && new URL(url).origin === origin ? origin : tab.origin;
+        }
+        let recordingPage = page;
         const readState = async () =>
             stateAt(
-                await page.evaluate((key) => globalThis[key]?.(), snapshotKey).catch(() => null),
+                await recordingPage
+                    .evaluate((key) => globalThis[key]?.(), snapshotKey)
+                    .catch(() => null),
+                captureOrigin(tabs.get(recordingPage), recordingPage.url()),
             );
         const readSettledState = async (action) => {
             const begin = Date.now();
             const end = begin + observationMs;
             let previous = '';
             let stable = 0;
-            while (active === action && !page.isClosed() && Date.now() < end) {
+            while (!ending && active === action && !page.isClosed() && Date.now() < end) {
                 await delay(120);
-                if (active !== action || page.isClosed()) break;
+                if (ending || active !== action || page.isClosed()) break;
                 const state = await readState();
-                if (!state || active !== action) continue;
+                if (ending || !state || active !== action) continue;
                 action.after = state;
                 const signature = JSON.stringify(state);
                 stable = signature === previous ? stable + 1 : 0;
@@ -1479,7 +1526,7 @@ export async function captureRecording({
             if (observed) observed.ok = false;
         });
         if (credentialBinding) {
-            await context.exposeBinding(credentialBinding, ({ page: source, frame }, event) => {
+            await page.exposeBinding(credentialBinding, ({ page: source, frame }, event) => {
                 if (
                     source !== page ||
                     event?.nonce !== credentialNonce ||
@@ -1526,6 +1573,7 @@ export async function captureRecording({
                     attempt = {
                         url: event.url,
                         account: event.account || user,
+                        controls: event.controls,
                         publicLabels: event.publicLabels,
                         ...(matching && {
                             credentials: {
@@ -1539,15 +1587,17 @@ export async function captureRecording({
                 }
             });
         }
-        await context.exposeBinding(binding, ({ page: source, frame }, event) => {
-            if (source !== page || ending || !event || JSON.stringify(event).length > 100000)
-                return;
-            const before = stateAt(event.before);
+        function captureEvent({ page: source, frame }, event) {
+            const tab = tabs.get(source);
+            if (!tab || ending || !event || JSON.stringify(event).length > 100000) return;
+            const before = stateAt(event.before, captureOrigin(tab, frame.url()));
             if (!before) return;
-            if (event.kind === 'stop' && frame === page.mainFrame()) {
+            if (frame === source.mainFrame()) activatePage(source);
+            if (event.kind === 'focusTab') return;
+            if (event.kind === 'stop' && frame === source.mainFrame()) {
                 if (active) active.after = before;
                 finish();
-                return;
+                return true;
             }
             if (actions.length >= maximumActions) {
                 append({
@@ -1572,12 +1622,13 @@ export async function captureRecording({
                 ].includes(event.kind)
             )
                 return;
-            if (frame !== page.mainFrame()) {
+            if (frame !== source.mainFrame()) {
                 append({ kind: 'unsupported', reason: '当前录制无法定位内嵌页面的操作。', before });
                 return;
             }
             append({ ...event, before });
-        });
+        }
+        await page.exposeBinding(binding, captureEvent);
         const clickRows = new Map();
         const clickTracker = await trackClickRequests(page, installClickTasks, (at) => {
             const rows = [];
@@ -1585,6 +1636,7 @@ export async function captureRecording({
             return rows;
         });
         const recorderOptions = {
+            loginAsSetup,
             credentialBinding,
             credentialNonce,
             loginPasswordSelector,
@@ -1598,11 +1650,13 @@ export async function captureRecording({
             selectMarkup: selectSelectors(ui),
             createUi: ui,
         };
-        const recorderScript = `(${installRecorder})(${JSON.stringify(recorderOptions)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates})`;
-        await context.addInitScript({ content: recorderScript });
+        const recorderFor = (options) =>
+            `(${installRecorder})(${JSON.stringify(options)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates})`;
+        const recorderScript = recorderFor(recorderOptions);
+        await page.addInitScript({ content: recorderScript });
         const pages = [];
         page.on('framenavigated', (frame) => {
-            if (ending || frame !== page.mainFrame()) return;
+            if (ending || recordingPage !== page || frame !== page.mainFrame()) return;
             const visited = recordableUrl(frame.url(), origin);
             if (visited && visited !== pages.at(-1)) pages.push(visited);
         });
@@ -1640,6 +1694,8 @@ export async function captureRecording({
             if (!current || pageRoute(current) === loginRoute || (await loginForm())) return;
             loginRoute = null;
             await persistLogin();
+            if (loginAsSetup && verifiedLogin && pageRoute(current) === pageRoute(requestedEntry))
+                return;
             if (!bareRequest && pageRoute(current) !== pageRoute(requestedEntry))
                 await page.goto(requestedEntry, { waitUntil: 'domcontentloaded' });
             // Restart synchronously: a click on the module page must land after this entry.
@@ -1658,6 +1714,7 @@ export async function captureRecording({
         };
         const loginWatch =
             loginRoute &&
+            !(loginAsSetup && bareRequest) &&
             setInterval(() => {
                 if (!loginRoute || entering || ending || page.isClosed()) return;
                 entering = enterAfterLogin()
@@ -1668,7 +1725,7 @@ export async function captureRecording({
                     });
             }, 400);
         page.on('framenavigated', (frame) => {
-            if (frame !== page.mainFrame() || ending) return;
+            if (frame !== page.mainFrame() || ending || recordingPage !== page) return;
             const url = recordableUrl(frame.url(), origin);
             const followsAction =
                 Date.now() - activeAt < observationMs &&
@@ -1687,14 +1744,73 @@ export async function captureRecording({
                 append({ kind: 'goto', url, before: active?.after });
             }
         });
-        page.on('popup', () => {
-            if (!ending)
-                append({
-                    kind: 'unsupported',
-                    reason: '当前录制无法回放新标签页。',
-                    before: active?.after,
-                });
-        });
+        function activatePage(source) {
+            if (recordingPage === source) return;
+            recordingPage = source;
+            const tab = tabs.get(source);
+            const site = captureOrigin(tab, source.url());
+            append({ kind: 'switchTab', number: tab.number, origin: site, before: null });
+            const address = recordableUrl(source.url(), site);
+            if (address && pages.at(-1) !== address) pages.push(address);
+        }
+        const childTrackers = [];
+        async function attachPopup(child) {
+            if (ending || tabs.has(child)) return;
+            const tab = { number: tabs.size + 1, origin: null };
+            tabs.set(child, tab);
+            child.on('popup', watchPopup);
+            await child.exposeBinding(binding, captureEvent);
+            const install = async () => {
+                const url = new URL(child.url());
+                if (
+                    !['http:', 'https:'].includes(url.protocol) ||
+                    !recordableUrl(url.href, captureOrigin(tab, url.href) || url.origin)
+                )
+                    return;
+                if (!tab.origin) {
+                    tab.origin = url.origin;
+                    tab.scripts = new Map();
+                    for (const site of new Set([tab.origin, origin])) {
+                        const script = recorderFor({
+                            ...recorderOptions,
+                            origin: site,
+                            credentialBinding: undefined,
+                            credentialNonce: undefined,
+                        });
+                        tab.scripts.set(site, script);
+                        await child.addInitScript({ content: script });
+                    }
+                }
+                await child.evaluate(tab.scripts.get(url.origin));
+                if (recordingPage === child && pages.at(-1) !== url.href) pages.push(url.href);
+            };
+            child.on('framenavigated', (frame) => {
+                if (ending || frame !== child.mainFrame() || recordingPage !== child) return;
+                const visited = recordableUrl(frame.url(), captureOrigin(tab, frame.url()));
+                if (visited && visited !== pages.at(-1)) pages.push(visited);
+            });
+            activatePage(child);
+            child.on('domcontentloaded', () => install().catch(() => {}));
+            await install().catch(() => {});
+            childTrackers.push(
+                await trackClickRequests(child, installClickTasks, (at) => {
+                    const rows = [];
+                    clickRows.set(at, rows);
+                    return rows;
+                }),
+            );
+        }
+        function watchPopup(child) {
+            attachPopup(child).catch((error) => {
+                if (!ending && !child.isClosed())
+                    append({
+                        kind: 'unsupported',
+                        reason: '新标签页录制失败：' + error.message,
+                        before: null,
+                    });
+            });
+        }
+        page.on('popup', watchPopup);
         await onReady?.(page);
         await stopped;
         clearInterval(loginWatch);
@@ -1725,12 +1841,23 @@ export async function captureRecording({
                 action.reason = `导航图标「${candidate.iconClass}」的展开目标未确认。`;
             }
         }
-        await clickTracker.flush();
-        await clickTracker.close();
+        // Keep completed timings, and export still-pending requests with their unfinished status.
+        await Promise.all(
+            [clickTracker, ...childTrackers].map(async (tracker) => {
+                try {
+                    await tracker.flush(750);
+                } finally {
+                    await tracker.close();
+                }
+            }),
+        );
         for (const action of actions) {
             if (clickRows.has(action.clickAt)) action.clickRequests = clickRows.get(action.clickAt);
             delete action.clickAt;
         }
+        const tabOrigins = new Map([...tabs.values()].map((tab) => [tab.number, tab.origin]));
+        for (const action of actions)
+            if (action.kind === 'switchTab') action.origin ??= tabOrigins.get(action.number);
         await persistLogin();
         if (attempt)
             onAuth(
@@ -1738,8 +1865,32 @@ export async function captureRecording({
                     ? '写入登录态失败，请检查本地 .auth 目录。'
                     : '未验证到登录后的页面，本次未保存新的登录态。',
             );
+        // Remove only leading actions on the exact fields/button of a verified submission.
+        // A checkpoint or an unrelated business control ends the setup prefix.
+        if (verifiedLogin?.landing) {
+            let end = 0;
+            for (const [i, action] of actions.entries()) {
+                if (action.kind === 'goto') continue;
+                if (
+                    !['fill', 'click', 'press', 'unsupported'].includes(action.kind) ||
+                    !verifiedLogin.controls.has(action.loginControl)
+                )
+                    break;
+                end = i + 1;
+            }
+            if (end) {
+                actions.splice(0, end);
+                entryUrl = verifiedLogin.landing;
+                actions.unshift({ kind: 'goto', url: entryUrl, before: null });
+                const firstBusinessPage = pages.indexOf(entryUrl);
+                if (firstBusinessPage >= 0) pages.splice(0, firstBusinessPage);
+            }
+        }
+        for (const action of actions) delete action.loginControl;
         return {
             url: entryUrl,
+            ...(verifiedLogin &&
+                actions.every((action) => action.kind === 'goto') && { sessionOnly: true }),
             actions,
             pages,
             ...(account && { account }),

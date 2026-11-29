@@ -4,9 +4,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { authRoute, findRecordingAuth, rememberRecordingAuth } from './recording-auth.mjs';
 
 let prompt;
+let unattended = false;
 const sessions = new WeakMap();
 
-export function setReplayLoginPrompt(handler) {
+export function setReplayLoginPrompt(handler, options = {}) {
+    unattended = options.unattended === true;
     prompt = handler;
 }
 
@@ -90,6 +92,49 @@ async function markerVisible(page, selector) {
     return (await marker.count()) === 1 && (await marker.isVisible());
 }
 
+// Only revisit the same-site page saved during a verified login. Redirects and cookies
+// are not proof: the recorded marker must become visible on the destination itself.
+function recordedLanding(page, config) {
+    const known = config.recordedLogin;
+    if (!known?.landingUrl || !known.check) return null;
+    const destination = new URL(known.landingUrl);
+    if (
+        destination.origin !== new URL(config.url).origin ||
+        destination.origin !== new URL(page.url()).origin ||
+        !['http:', 'https:'].includes(destination.protocol) ||
+        destination.username ||
+        destination.password
+    )
+        return null;
+    return destination;
+}
+
+async function verifyRecordedLanding(page, session, destination) {
+    const { config } = session;
+    const expected = authRoute(destination.href);
+    const timeout = config.pageTimeout || 15000;
+    if (authRoute(page.url()) !== expected) {
+        console.log('AUTH 正在返回录制时的业务页：' + destination.pathname);
+        await page.goto(destination.href, { waitUntil: 'domcontentloaded', timeout });
+    }
+    const selector = config.authCheck || config.recordedLogin.check;
+    const marker = page.locator(selector);
+    if (authRoute(page.url()) === expected)
+        await marker.waitFor({ state: 'visible', timeout }).catch(() => {});
+    if (await session.prompt({ phase: 'sso-pending' })) return { crossSite: true };
+    if (
+        authRoute(page.url()) === config.recordedLogin.loginUrl &&
+        config.recordedLogin.loginUrl !== expected
+    )
+        return 'login';
+    if (await formSignal(page)) return 'login';
+    if (authRoute(page.url()) !== expected || !(await markerVisible(page, selector)))
+        throw Error('登录验证未通过：返回录制时的业务页后，页面或登录检查项与录制不符。');
+    session.unauthorized = false;
+    console.log('AUTH 已到达录制业务页并验证登录检查项。');
+    return null;
+}
+
 async function challenge(page, session, startup, failedRedirect = false) {
     const { config } = session;
     if (await session.prompt({ phase: 'sso-pending' })) return { crossSite: true };
@@ -101,6 +146,16 @@ async function challenge(page, session, startup, failedRedirect = false) {
     const known = session.knownLogin || config.recordedLogin;
     const knownLoginRoute = known?.loginUrl === route && known.landingUrl !== route;
     if (knownLoginRoute && form) return 'login';
+    const landing = recordedLanding(page, config);
+    const verifyAtStartup = startup && landing && authRoute(config.url) === authRoute(landing.href);
+    if (!form && !knownLoginRoute && verifyAtStartup) {
+        if (
+            route !== authRoute(landing.href) ||
+            !(await markerVisible(page, config.authCheck || known?.check))
+        )
+            return verifyRecordedLanding(page, session, landing);
+        return null;
+    }
     if (!form && (await markerVisible(page, config.authCheck || known?.check))) return null;
     const possible =
         form ||
@@ -128,6 +183,10 @@ async function ask(session, page, message, choices) {
 
 async function recover(page, session, action, detected) {
     const { config, context } = session;
+    if (unattended) {
+        if (action) throw Error('批量回放遇到登录中断，上一步可能已提交，请核对结果。');
+        throw Error('批量回放无法自动验证登录，请检查项目登录态。');
+    }
     const id = randomUUID();
     const url = page.url();
     const origin = new URL(config.url).origin;
@@ -159,6 +218,7 @@ async function recover(page, session, action, detected) {
         }
         await session.prompt({ id, phase: 'login' });
         let previous;
+        let returnedToLanding = false;
         for (;;) {
             config.signal?.throwIfAborted();
             if (page.isClosed()) throw Error('登录窗口已关闭');
@@ -180,6 +240,19 @@ async function recover(page, session, action, detected) {
                 continue;
             }
             if (await formSignal(page).catch(() => true)) continue;
+            const landing = recordedLanding(page, config);
+            if (
+                !returnedToLanding &&
+                site === origin &&
+                landing &&
+                authRoute(address) !== config.recordedLogin.loginUrl &&
+                authRoute(address) !== authRoute(landing.href) &&
+                !(await markerVisible(page, config.authCheck || config.recordedLogin.check))
+            ) {
+                returnedToLanding = true;
+                await verifyRecordedLanding(page, session, landing);
+                continue;
+            }
             const current = async () => {
                 if (page.isClosed() || config.signal?.aborted || page.url() !== address)
                     return false;
@@ -196,7 +269,9 @@ async function recover(page, session, action, detected) {
             const businessLogin =
                 detected.crossSite || site !== origin
                     ? { ...login, url: authRoute(address), publicLabels: [] }
-                    : login;
+                    : config.recordedLogin?.loginUrl && site === origin
+                      ? { ...login, url: config.recordedLogin.loginUrl }
+                      : login;
             const check = site === origin ? config.authCheck : config.explicitAuthCheck;
             const saved = await rememberRecordingAuth(
                 config.credentialRoot,

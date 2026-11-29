@@ -1,3 +1,4 @@
+import { replayTabs } from './replay-tabs.mjs';
 import { installClickTasks, trackClickRequests } from './click-requests.mjs';
 import { recordedReviewPrefix, replayData } from './language.mjs';
 import {
@@ -187,18 +188,26 @@ export function renderRecordingSpec(recording, channel) {
             declaredIconName.toString(),
             findNamedIcon.toString(),
         );
+    const multiTab = recording.actions.some((action) => action.kind === 'switchTab');
+    if (multiTab) statements.push(replayTabs.toString());
     if (channel) statements.push(`test.use({ channel: ${JSON.stringify(channel)} });`);
     statements.push('', "test('录制用例', async ({ page }, testInfo) => {");
+    if (multiTab) statements.push('    const selectTab = replayTabs(page);');
     if (usesCreatedRow) statements.push('    let createdRecord;');
     if (measured)
         statements.push(
             '    const clickSteps = [];',
             '    let followup;',
             '    let current;',
-            '    const tracker = testInfo && await trackClickRequests(page, installClickTasks, (_, name) => {',
+            '    const trackers = new Map();',
+            '    const trackPage = async page => {',
+            '      if (!testInfo || trackers.has(page)) return;',
+            '      trackers.set(page, await trackClickRequests(page, installClickTasks, (_, name) => {',
             '        if (followup && current?.replayRequests && name === followup.text) current = followup;',
             '        if (current) return current.replayRequests ??= [];',
-            '    });',
+            '      }));',
+            '    };',
+            '    await trackPage(page);',
             '    try {',
         );
     if (parameterized)
@@ -219,6 +228,13 @@ export function renderRecordingSpec(recording, channel) {
                 '    clickSteps.push(current);',
                 '    followup = undefined;',
             );
+        }
+        if (action.kind === 'switchTab') {
+            statements.push(
+                `    page = await selectTab(${Number(action.number)}, ${JSON.stringify(action.origin)});`,
+            );
+            if (measured) statements.push('    await trackPage(page);');
+            continue;
         }
         if (action.kind === 'editor') {
             statements.push(
@@ -336,10 +352,12 @@ export function renderRecordingSpec(recording, channel) {
     if (measured)
         statements.push(
             '    } finally {',
-            '        if (tracker) {',
+            '        if (trackers.size) {',
             '            current = null;',
-            '            await tracker.flush();',
-            '            await tracker.close();',
+            '            for (const tracker of trackers.values()) {',
+            '                await tracker.flush();',
+            '                await tracker.close();',
+            '            }',
             "            await testInfo.attach('click-requests', {body: JSON.stringify(clickSteps.filter(s => s.recordedRequests || s.replayRequests)), contentType: 'application/json'});",
             '        }',
             '    }',

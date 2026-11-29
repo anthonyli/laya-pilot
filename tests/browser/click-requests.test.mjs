@@ -194,3 +194,38 @@ test('reports default to APIs and can reveal static resources from new and older
     assert.equal(await page.getByText('本报告的点击步骤未记录静态资源请求').isVisible(), true);
     assert.equal(await page.locator('.click-requests tbody tr:visible').count(), 1);
 });
+
+test('finishing a recording keeps a stalled image as unfinished without waiting for the server', async (t) => {
+    const server = http.createServer((req, res) => {
+        if (req.url === '/pending.png') return;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.end(
+            '<button onclick="document.body.append(Object.assign(new Image(), {src: \'/pending.png\'}))">显示图片</button>',
+        );
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+        server.closeAllConnections();
+        server.close();
+    });
+    let stoppedAt;
+    const recording = await captureRecording({
+        playwright: { chromium },
+        url: 'http://127.0.0.1:' + server.address().port,
+        headless: true,
+        async onReady(page) {
+            await Promise.all([
+                page.waitForRequest((request) => request.url().endsWith('/pending.png')),
+                page.getByRole('button', { name: '显示图片' }).click(),
+            ]);
+            stoppedAt = performance.now();
+            await page.getByRole('button', { name: '完成录制' }).click();
+            assert.equal(await page.getByRole('button', { name: '正在保存…' }).isDisabled(), true);
+        },
+    });
+    const elapsed = Math.round(performance.now() - stoppedAt);
+    t.diagnostic('从点击完成到录制返回：' + elapsed + ' ms');
+    const rows = recording.actions.find((a) => a.target?.name === '显示图片').clickRequests;
+    assert.ok(rows.some((r) => r.resourceType === 'Image' && r.outcome === '未完成'));
+    assert.ok(elapsed < 3500, '完成录制等待了 ' + elapsed + ' ms');
+});

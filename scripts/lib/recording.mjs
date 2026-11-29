@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { printPanel, resultLabel } from './cli-output.mjs';
-import { cmd, dataRoot } from './entry.mjs';
+import { authRoot, cmd } from './entry.mjs';
 import { loadUiAdapter } from './ui-adapters.mjs';
 import {
     projectRunsDirectory,
@@ -107,7 +107,8 @@ async function recordExcel(url, output, options, channel, storageState) {
         url: url.href,
         channel,
         storageState,
-        authRoot: dataRoot,
+        authRoot,
+        loginAsSetup: Boolean(process.env.LAYA_DESKTOP_SESSION),
         user: options.user || process.env.TEST_USER,
         authReset: options['auth-reset'],
         authCheck: options['auth-check'] || process.env.TEST_AUTH_CHECK,
@@ -117,6 +118,12 @@ async function recordExcel(url, output, options, channel, storageState) {
     const recording = options['split-cases'] ? captured : parameterizeRecordedFields(captured);
     const spec = renderRecordingSpec(recording, options['browser-channel']);
     await fs.mkdir(path.dirname(output), { recursive: true });
+    if (captured.sessionOnly) {
+        await fs.writeFile(output, spec, { flag: 'wx', mode: 0o600 });
+        process.send?.({ type: 'recording-session-saved' });
+        printPanel('Record', '登录态已保存。本次只录制了登录。', []);
+        return 0;
+    }
     let generated;
     try {
         generated = generateRecordedCases(recording, { splitCases: options['split-cases'] });

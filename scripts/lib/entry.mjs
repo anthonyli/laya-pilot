@@ -13,6 +13,9 @@ export const dataRoot = isCli
     ? path.resolve(process.env.LAYA_HOME || path.join(os.homedir(), '.falcon'))
     : codeRoot;
 
+// A Falcon project owns the login data its recordings and replays create.
+export const authRoot = process.env.LAYA_DESKTOP_AUTH_ROOT || dataRoot;
+
 export const venvPython = path.join(
     dataRoot,
     '.venv',

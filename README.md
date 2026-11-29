@@ -35,16 +35,16 @@ Excel 回放会直接定位名称和类型唯一匹配的控件。步骤与界�
 
 ### 1. 安装
 
-Falcon v0.3.0 桌面版自带 CLI，可直接录制和回放。按设备下载安装包：
+Falcon v0.3.2 桌面版自带 CLI，可直接录制和回放。按设备下载安装包：
 
-- [Apple 芯片 Mac（DMG）](https://github.com/anthonyli/laya-pilot/releases/download/desktop-v0.3.0/falcon-0.3.0-macOS-arm64.dmg)
-- [Intel Mac（DMG）](https://github.com/anthonyli/laya-pilot/releases/download/desktop-v0.3.0/falcon-0.3.0-macOS-x64.dmg)
-- [Windows x64（EXE）](https://github.com/anthonyli/laya-pilot/releases/download/desktop-v0.3.0/Falcon-0.3.0-Windows-x64.exe)
+- [Apple 芯片 Mac（DMG）](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/falcon-0.3.2-macOS-arm64.dmg)
+- [Intel Mac（DMG）](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/falcon-0.3.2-macOS-x64.dmg)
+- [Windows x64（EXE）](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/Falcon-0.3.2-Windows-x64.exe)
 
 要在终端或 CI 使用 `fa`，安装独立 CLI：
 
 ```bash
-npm install -g github:anthonyli/laya-pilot#v0.3.0
+npm install -g github:anthonyli/laya-pilot#v0.3.2
 fa --version
 ```
 

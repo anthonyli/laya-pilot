@@ -81,6 +81,9 @@ export function replayData(defaults, overrides, runId) {
     return values;
 }
 export function describe(step) {
+    const tab = step.match(/^切换到浏览器标签页 ([1-9]\d*)（(https?:\/\/[^/?#\s]+)）$/);
+    if (tab && URL.canParse(tab[2]) && new URL(tab[2]).origin === tab[2])
+        return { verb: 'switchTab', target: tab[1], origin: tab[2] };
     const labelled = step.match(/^(在弹窗中)?点击标签为「([^」]+)」的按钮$/);
     if (labelled)
         return {

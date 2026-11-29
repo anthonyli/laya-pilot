@@ -25,6 +25,7 @@ import {
     restoreNavigationDestinations,
     restoreRecordedCase,
     recordedBusinessEntry,
+    legacyLoginSetup,
 } from './lib/recording-cases.mjs';
 import {
     loadLocalEnvironment,
@@ -38,7 +39,7 @@ import { Engine } from './lib/engine.mjs';
 import { describe, expectation, lines } from './lib/language.mjs';
 import { validateControlBindings } from './lib/control-bindings.mjs';
 import { settle } from './lib/dom.mjs';
-import { dataRoot, venvPython } from './lib/entry.mjs';
+import { authRoot, dataRoot, venvPython } from './lib/entry.mjs';
 import { RUN_FILES, logFile, uniqueRunDirectory } from './lib/run-layout.mjs';
 import { finalizeRun, writeCaseWorkbook } from './lib/run-index.mjs';
 import { attachReplayLogin, setReplayTraces } from './lib/interactive-replay.mjs';
@@ -59,7 +60,7 @@ const option = (cli, env, key, fallback) => configured(arg, cli, env, fileConfig
 const runStarted = performance.now();
 const runId = new Date().toISOString().replace(/[:.]/g, '-');
 const config = {
-    credentialRoot: dataRoot,
+    credentialRoot: authRoot,
     url: option('--url', 'TEST_URL', 'url', ''),
     excel: option('--excel', 'TEST_EXCEL', 'excel', ''),
     user: option('--user', 'TEST_USER', 'user', ''),
@@ -495,7 +496,11 @@ async function main() {
             return null;
         }
     };
-    const accounts = new Set(selected.map((c) => sceneFor(c)?.account).filter(Boolean));
+    const setupFor = (c) =>
+        process.env.LAYA_DESKTOP_INTERACTIVE === '1' ? legacyLoginSetup(c) : null;
+    const accounts = new Set(
+        selected.map((c) => sceneFor(c)?.account || setupFor(c)?.account).filter(Boolean),
+    );
     if (accounts.size > 1 || (accounts.size && config.user && !accounts.has(config.user)))
         throw Error('本次用例的录制账号与所选账号不一致，请选择同一账号的用例。');
     const recordedAccount = [...accounts][0];
@@ -505,7 +510,7 @@ async function main() {
     const managed =
         !config.authState &&
         !config.authReset &&
-        (await findRecordingAuth(dataRoot, requestedUrl, config.user || recordedAccount));
+        (await findRecordingAuth(authRoot, requestedUrl, config.user || recordedAccount));
     if (managed) {
         console.log('AUTH 已找到此站点和账号的登录态，正在验证：' + managed.authState);
         config.authState = managed.authState;
@@ -562,7 +567,7 @@ async function main() {
         await saveAuthState(context, page, config);
     else if (authStatus === 'logged-in' && (config.authAccount || config.user)) {
         const saved = await rememberRecordingAuth(
-            dataRoot,
+            authRoot,
             context,
             page,
             { url: requestedUrl, account: config.authAccount || config.user },
@@ -608,7 +613,61 @@ async function main() {
         const previous = results.at(-1);
         const followsPrevious = !!scene?.previous && previous?.id === scene.previous;
         let r;
-        if (scene?.kind === 'login' && config.authenticated) {
+        const legacy = setupFor(c);
+        if (legacy) {
+            const info = managed?.info;
+            const verified =
+                legacy.setupOnly &&
+                config.authenticated &&
+                info &&
+                managed.account === legacy.account &&
+                input.recordedPages?.some(
+                    (url) => URL.canParse(url) && authRoute(url) === info.loginUrl,
+                ) &&
+                input.recordedPages.some(
+                    (url) => URL.canParse(url) && authRoute(url) === info.landingUrl,
+                );
+            const start = performance.now();
+            const navigations = engine.navigationCount;
+            let observed = false;
+            if (verified) {
+                await engine.navigate(info.landingUrl);
+                const marker = page.locator(config.authCheck || info.check);
+                observed =
+                    authRoute(page.url()) === info.landingUrl &&
+                    (await marker.count()) === 1 &&
+                    (await marker.isVisible());
+            }
+            r = {
+                ...c,
+                status: observed ? '已验证' : '未完成',
+                category: '录制登录准备',
+                reason: observed
+                    ? '已验证项目登录态和录制业务页；未重新输入账号密码。'
+                    : '这条旧录制包含登录表单，无法单独确认登录准备。请在登录后的页面录制业务步骤。',
+                stepsCompleted: false,
+                actions: [],
+                assertions: [],
+                duration_ms: Math.round(performance.now() - start),
+                page_navigations: engine.navigationCount - navigations,
+            };
+            if (observed) {
+                r.assertions.push({ text: '已到达录制的业务页，登录检查项可见', status: '通过' });
+                const dir = 'cases/' + String(index + 1).padStart(3, '0') + '-session';
+                await fs.mkdir(path.join(config.out, dir), { recursive: true });
+                r.evidence_dir = dir;
+                const screenshot = dir + '/final.png';
+                try {
+                    await page.screenshot({
+                        path: path.join(config.out, screenshot),
+                        timeout: 5000,
+                    });
+                    r.screenshot = screenshot;
+                } catch {
+                    r.screenshot_error = '未能保存登录状态验证截图。';
+                }
+            }
+        } else if (scene?.kind === 'login' && config.authenticated) {
             r = {
                 ...c,
                 status: '不适用',

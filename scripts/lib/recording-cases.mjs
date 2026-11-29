@@ -113,6 +113,8 @@ function actionStep(action, row, values, replacements) {
     if (action.kind === 'click' && action.target?.locator === 'createdRowIcon')
         return [`点击本轮刚新增记录的「${action.target.name}」操作图标`];
     const { name, role } = action.target ?? {};
+    if (action.kind === 'switchTab')
+        return [`切换到浏览器标签页 ${action.number}（${action.origin}）`];
     if (action.kind === 'goto') return workbookUrl(action.url) ? [`打开网址 ${action.url}`] : null;
     if (action.kind === 'assert') {
         const expected = manualExpectation(action, replacements);
@@ -801,6 +803,42 @@ function sceneOf(c) {
     }
 }
 
+// Old split exports represented a password as an unsupported step. Recognize the
+// generated form sequence narrowly; never discard business checks or subsequent actions.
+export function legacyLoginSetup(c) {
+    let data;
+    try {
+        data = JSON.parse(c.data || '{}');
+    } catch {
+        return null;
+    }
+    if (!data?.recordedEntry?.url || !Number.isInteger(data['录制动作总数'])) return null;
+    const steps = lines(c.steps);
+    const sensitive = '待补录：敏感输入或文件操作需要独立的测试数据配置。';
+    const first = steps[0]?.match(/^在「([^」]+)」输入框中输入「([^」]+)」$/);
+    if (
+        !first ||
+        !/account|user|email|账号|账户|用户名|邮箱/i.test(first[1]) ||
+        !steps.includes(sensitive) ||
+        !steps.some((step) => sceneTrigger(step) === 'login')
+    )
+        return null;
+    const expected = lines(c.expected);
+    const automatic = new Set([
+        ...Object.values(HEALTH_EXPECTATIONS),
+        optionalApiExpectation,
+        pendingExpectation,
+    ]);
+    const inputs = steps.findIndex((step) => step === sensitive);
+    const setupOnly =
+        expected.includes(pendingExpectation) &&
+        expected.every((step) => automatic.has(step)) &&
+        steps.slice(0, inputs).every((step) => step === steps[0]) &&
+        steps.slice(inputs + 1).length > 0 &&
+        steps.slice(inputs + 1).every((step) => sceneTrigger(step) === 'login');
+    return { account: first[2], setupOnly };
+}
+
 // Original scenario workbooks only stored the entry URL of the following, dependent case.
 // Resolve it before --cases selection so a navigation case has the same oracle on its own.
 export function restoreNavigationDestinations(cases, url) {
@@ -1106,7 +1144,9 @@ export function recordedScenarios(
     authenticatedAccount,
     parameters = {},
 ) {
-    const groups = groupRecordedSteps(entries);
+    const groups = entries.some((e) => e.action?.kind === 'switchTab')
+        ? [{ kind: 'custom', entries }]
+        : groupRecordedSteps(entries);
     const login = groups.find((group) => group.kind === 'login');
     const account = login?.entries
         .map(({ step }) => step.match(/^在「([^」]+)」输入框中输入「([^」]+)」$/))
@@ -1281,7 +1321,7 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
     const visits = recording.pages?.length ? { pages: recording.pages } : {};
     const candidates = formValidationCandidates(recording.actions);
     if (candidates.length) visits.formCandidates = candidates;
-    if (!splitCases) {
+    if (!splitCases || recording.actions.some((a) => a.kind === 'switchTab')) {
         const actions = recording.actions;
         if (!actions.some((action) => action.kind !== 'goto'))
             throw Error('录制中没有可转换的用户操作。');
