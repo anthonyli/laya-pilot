@@ -77,7 +77,9 @@ test('uses the exact recorded destination and observed area selection before cla
     await page.evaluate(() => history.replaceState({}, '', '/dashboard'));
     assert.equal((await paired()).status, '失败');
     assert.equal((await verify(destinations[1])).status, '通过');
-    await page.evaluate(() => history.replaceState({}, '', '/metrics?sort=name&mode=real#configuration'));
+    await page.evaluate(() =>
+        history.replaceState({}, '', '/metrics?sort=name&mode=real#configuration'),
+    );
     assert.equal((await verify(destinations[0])).status, '通过');
     for (const other of [
         '/metrics-other?mode=real&sort=name#configuration',

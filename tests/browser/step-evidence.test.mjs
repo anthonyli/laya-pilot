@@ -432,6 +432,7 @@ book.save(sys.argv[1])
         for (const [label, options, completed] of [
             ['default', [], [26, 25]],
             ['limited', ['--max-steps', '2'], [2, 2]],
+            ['split-limit', ['--max-steps', '26'], [25, 25]],
         ]) {
             const out = path.join(directory, label);
             const executed = await run(
