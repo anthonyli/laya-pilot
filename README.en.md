@@ -35,7 +35,13 @@ The options are identical: `fa X` corresponds to `node scripts/run.mjs X`, and `
 
 ### 1. Install
 
-The falcon DMG bundles the CLI for recording and replay in the desktop app. To use `fa` in a terminal or CI, install the standalone CLI:
+Falcon v0.3.0 includes the CLI for recording and replay in the desktop app. Download the installer for your device:
+
+- [Apple silicon Mac (DMG)](https://github.com/anthonyli/laya-pilot/releases/download/desktop-v0.3.0/falcon-0.3.0-macOS-arm64.dmg)
+- [Intel Mac (DMG)](https://github.com/anthonyli/laya-pilot/releases/download/desktop-v0.3.0/falcon-0.3.0-macOS-x64.dmg)
+- [Windows x64 (EXE)](https://github.com/anthonyli/laya-pilot/releases/download/desktop-v0.3.0/Falcon-0.3.0-Windows-x64.exe)
+
+To use `fa` in a terminal or CI, install the standalone CLI:
 
 ```bash
 npm install -g github:anthonyli/laya-pilot#v0.3.0
