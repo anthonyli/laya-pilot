@@ -423,7 +423,7 @@ book = Workbook()
 sheet = book.active
 sheet.append(['用例编号', '用例名称', '测试步骤', '预期结果', '测试数据'])
 for ident, data in [('REC-001', '{"recordedScene":{"kind":"custom"}}'), ('002', '{}')]:
-    sheet.append([ident, '页面检查', '\\n'.join(['观察页面'] * 26), '页面显示“列表”', data])
+    sheet.append([ident, '页面检查', '\\n'.join(['观察页面'] * 25 + ['进入「运营销售列表」']), '页面显示“列表”', data])
 book.save(sys.argv[1])
 `,
             workbook,
@@ -467,7 +467,7 @@ book.save(sys.argv[1])
             assert.match(results.at(-1).reason, /最大操作次数/);
             assert.equal(results[0].status, label === 'default' ? '通过' : '部分执行（未完成）');
         }
-    });
+    }, html + '<button>运营</button><button role="tab">销售</button>');
 });
 
 function run(command, args, options = {}) {

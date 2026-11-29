@@ -319,6 +319,8 @@ export function assess(view, { interrupted = false } = {}) {
         verdict = { level: 'bad', text: INTERRUPTED_REPLAY_VERDICT };
     else if (signals.some((s) => s.level === 'bad')) verdict = { level: 'bad', text: '未通过' };
     else if (allSkipped) verdict = { level: 'warn', text: '未执行' };
+    else if (blocked && blocked + skipped === cases.length)
+        verdict = { level: 'warn', text: '未完成' };
     else if (flaky) verdict = { level: 'warn', text: '结果不稳定，需要复核' };
     else if (
         cases.some((c) =>
