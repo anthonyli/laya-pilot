@@ -1,236 +1,61 @@
-# falcon · Browser Tests for Enterprise Admin Applications
+# Falcon
 
-[中文](README.md) · [Changelog](references/changelog.md) · [Download skill](https://github.com/anthonyli/laya-pilot/releases/latest) · [Workflow](docs/workflow.en.md) · [Workflow guide](references/workflows.md) · [Setup](references/setup.md) · [Reading reports](references/reports.md) · [Architecture](docs/architecture.md) · [Issues](https://github.com/anthonyli/laya-pilot/issues)
+Record a workflow in your admin app and save it as an Excel test case. When the next release is ready, replay the case in Falcon to see which steps passed, where a check failed, and what the page looked like at that moment.
 
-falcon runs test cases in a browser and produces reports with failure evidence. It targets the tables, filters, forms and CRUD pages of enterprise admin applications.
+**Download Falcon Desktop v0.3.2** · [Mac (Apple silicon)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/falcon-0.3.2-macOS-arm64.dmg) · [Mac (Intel)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/falcon-0.3.2-macOS-x64.dmg) · [Windows (x64)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/Falcon-0.3.2-Windows-x64.exe)
 
-![Public demo](docs/demo.png)
+[中文](README.md) · [Changelog](references/changelog.md) · [Command line](#command-line) · [Community groups](#community-groups)
 
-## What it does
+![Falcon Desktop showing the test case library with an order delivery case selected, its linked module, and the replay button](docs/images/falcon-desktop.png)
 
-| Feature                    | Input                               | Output                                                   |
-| -------------------------- | ----------------------------------- | -------------------------------------------------------- |
-| **Regress existing Excel** | Your Excel cases + a page URL       | Per-case results, failed steps, screenshots and traces   |
-| **Record new cases**       | A page URL; you act in the browser  | An editable Excel case + the original Playwright script  |
-| **Generate from a page**   | A page URL + the allowed operations | New Excel cases that were executed and passed assertions |
+## Replay your first test case
 
-Excel replay locates unique controls by name and role. When a step uses different wording, the general locator asks Laya to choose among controls on the current page. Laya uses the **API** by default. Enable the local model explicitly to use it. See the [workflow diagram](docs/workflow.en.md) for how the features fit together.
+1. Open Falcon, create a project, and enter the URL of the admin app you want to test.
+2. Open the test case library (测试用例). Choose **Import Excel** (导入 Excel) to use an existing workbook or **Record case** (录制用例) to capture a new workflow. Enter a case name, the main module name, and its URL.
+3. If you're recording, work through the page as you normally would. For example, open an order's delivery history, add a checkpoint on the “Delivered” status, then finish the recording. Falcon saves an editable Excel workbook and a Playwright script.
+4. Select **Replay** (回放) next to the case. When the run finishes, open its report from the run history (运行记录). Each step shows the expected result, what happened, and a screenshot. Failed checks and steps that need review include an explanation.
 
-## Choose how to use it
+The desktop installer includes the test runner. To write your first case in Excel, start with the [Excel template](assets/test-cases-template.xlsx) and the [workbook guide](references/case-template.md).
 
-There are two ways to use falcon. **They are installed separately and do not share configuration.** Pick one:
+## What you can do
 
-|               | `fa` command                | AI skill                                                                     |
-| ------------- | --------------------------- | ---------------------------------------------------------------------------- |
-| Best for      | Running cases yourself, CI  | Giving natural-language tasks in Cursor, Codex and similar tools             |
-| Install       | `npm link`, then `fa setup` | Place it in the AI tool's skill directory, then run `node scripts/setup.mjs` |
-| Configuration | `~/.falcon/.env.local`      | `.env.local` in the skill directory                                          |
-| Commands      | `fa run …`                  | `node scripts/run.mjs …` (usually called by the AI)                          |
+- **Run regression tests from Excel.** Write steps and expected results for admin tables, filters, forms, and workflows that create, edit, or delete records. Falcon saves run results separately so you can reuse the workbook.
+- **Replay cases together.** Select several cases in the desktop library, run them as a batch, and expand the run history to see each result.
+- **Generate cases from a page.** Give the CLI or AI skill a URL and specify which actions it can take. Falcon executes the steps, checks the assertions, and exports the passing cases to Excel.
+- **Share a test report.** Each run produces an HTML report, an Excel results sheet, and JSON results. Share the entire report folder so teammates can open `index.html` and inspect the screenshots and step details. [Report guide](references/reports.md)
 
-The options are identical: `fa X` corresponds to `node scripts/run.mjs X`, and `fa setup` to `node scripts/setup.mjs`.
+## Command line
 
-**Requirements:** Node.js 20+ with npm only. The Python and browser used by Excel features are prepared automatically during installation, see below.
-
-## Command-line quick start
-
-### 1. Install
-
-Falcon v0.3.2 includes the CLI for recording and replay in the desktop app. Download the installer for your device:
-
-- [Apple silicon Mac (DMG)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/falcon-0.3.2-macOS-arm64.dmg)
-- [Intel Mac (DMG)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/falcon-0.3.2-macOS-x64.dmg)
-- [Windows x64 (EXE)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.2/Falcon-0.3.2-Windows-x64.exe)
-
-To use `fa` in a terminal or CI, install the standalone CLI:
+To run cases from a terminal or CI, install Node.js 20 or later and the standalone `fa` CLI.
 
 ```bash
 npm install -g github:anthonyli/laya-pilot#v0.3.2
 fa --version
 ```
 
-For development from a source checkout:
+Excel replay uses the decision API by default. Set `LAYA_API_BASE`, `LAYA_API_MODEL`, and `LAYA_API_KEY` in `~/.falcon/.env.local`. The setup guide also covers browser selection, saved sign-in sessions, and the optional local model. [Setup guide](references/setup.md)
 
 ```bash
-git clone https://github.com/anthonyli/laya-pilot.git
-cd laya-pilot
-npm install
-npm link            # links the fa command and prepares the runtime
+fa check                                      # Check the runtime and configuration
+fa run --excel cases.xlsx --inspect           # Preview the cases in the workbook
+fa run --excel cases.xlsx --url 'https://your-test-app.example/orders' --headless
+fa report                                     # Open the latest report
 ```
 
-`npm link` (or `npm install -g`) runs `fa setup` once automatically:
+Replace the example URL with the orders page in your test environment. For cases that create, edit, or delete records, add `--allow-write` in an environment where you have permission to make those changes. [Recording and replay](references/recording.md) · [Generating cases](references/workflows.md)
 
-- **Python**: the newest Python 3.10+ on this computer is used; if there is none, a private standalone Python (about 25–70 MB) is downloaded for falcon. Older system versions such as macOS's 3.9 are skipped.
-- **Browser**: an installed Playwright Chromium, Chrome or Edge is used first; Chromium is downloaded only when none is found.
-- The config file `~/.falcon/.env.local` is created.
+## AI skill
 
-It does not run automatically under `sudo`, in CI or with `LAYA_SKIP_SETUP=1`; run `fa setup` yourself then. An incomplete setup (for example a network error) does not fail the installation, and rerunning `fa setup` reuses finished steps. Pick a Python with `fa setup --python python3.12`.
+Download `laya-pilot-skill.zip` from the [releases page](https://github.com/anthonyli/laya-pilot/releases/latest). Extract the `laya-pilot/` folder into your AI tool's skills directory. Inside that folder, run `node scripts/setup.mjs` and fill in the API settings in its `.env.local` file. You can then give Codex or Cursor a task like this one.
 
-As of v0.2.4, the command is `fa` (previously `laya`). Update scripts to use the new name. The default data directory changed from `~/.laya` to `~/.falcon`. It holds configuration, the Python environment, models and per-site login state. Set `LAYA_HOME` to specify a different directory. Existing data stays in the old directory until you move it yourself.
+> Use $laya-pilot to run /absolute/path/cases.xlsx against https://your-test-app.example/orders. Inspect the workbook first, then replay the cases headlessly. Give me the report and screenshots for any failed steps.
 
-### 2. Configure the API
+## Community groups
 
-Edit `~/.falcon/.env.local`:
+Scan the code with the corresponding app before December 7, 2026.
 
-```dotenv
-LAYA_API_BASE=https://your-gateway.example/v1
-LAYA_API_MODEL=laya-decision
-LAYA_API_KEY=your-api-key
-```
+|                           WeChat · Falcon user group                            |                                 Douyin group                                 |
+| :-----------------------------------------------------------------------------: | :--------------------------------------------------------------------------: |
+| <img src="docs/images/wechat-group.png" alt="WeChat group QR code" width="220"> | <img src="docs/images/douyin-group.png" alt="Douyin group code" width="220"> |
 
-The endpoint must be HTTPS Chat Completions compatible and return the decision JSON this project expects; see the [API protocol](references/setup.md#api-协议). For automatic sign-in, add:
-
-| Setting                              | Purpose                                               |
-| ------------------------------------ | ----------------------------------------------------- |
-| `TEST_USER`, `TEST_PASSWORD`         | Sign-in account and password                          |
-| `TEST_AUTH_STATE`, `TEST_AUTH_CHECK` | Reusable login state file and a signed-in page marker |
-
-Pass the workbook path, page URL and output directory on each run instead of storing them. Never put keys or passwords on the command line.
-
-### 3. Check and run
-
-```bash
-fa check                                   # check dependencies and settings (does not contact the gateway)
-fa run --excel cases.xlsx --inspect        # check the workbook only, no browser
-fa run --excel cases.xlsx --url 'https://your-test-app.example/module' --headless
-```
-
-Reports are written to `runs/laya-pilot/<run>/` in the current directory. All commands: `fa --help`.
-
-## Common tasks
-
-### Regress an existing workbook
-
-```bash
-fa run --excel cases.xlsx --url 'https://your-test-app.example/module' --headless
-```
-
-- Existing workbooks need no conversion. Without cases, copy the [Excel template](assets/test-cases-template.xlsx) and edit its examples following the [template guide](references/case-template.md).
-- For menu-only navigation steps, pass `--module-routes routes.json`, for example `{"moduleRoutes":{"Finance → Refunds":"/refunds"}}`. The runner tries the menu first and uses the same-origin URL if the menu is missing. Button actions and visibility checks still use the live page.
-- All cases run by default. Steps and expectations are kept as written, and the input workbook is never modified.
-- Cases that create, edit or delete data need `--allow-write` in a test environment.
-
-### Record actions as test cases
-
-```bash
-fa record 'https://your-test-app.example/customers' --out recorded-cases/filter.spec.cjs
-```
-
-1. Perform the workflow in the browser. Laya records your actions in order. Use the toolbar to mark a checkpoint or move the toolbar to the other edge.
-2. Finish the recording or close the browser to save `filter.xlsx` (editable cases numbered by business scenario) and `filter.spec.cjs` (the Playwright script). After a successful recorded login, the session and encrypted credentials are saved per site and account. Recording and Excel replay validate the session, sign in automatically when it expires, and save the refreshed session before continuing.
-3. The “录制页面” worksheet lists visited same-origin URLs in order, including ordinary query parameters and hash routes. Unrecognized actions are marked in place, with later steps preserved. To generate independent cases, record with `--split-cases`. When replaying, use `--cases REC-001` to run a single case.
-
-```bash
-fa replay recorded-cases/filter.xlsx --url 'https://your-test-app.example/customers' --headless
-```
-
-For Playwright scripts only, without Excel or a model:
-
-```bash
-fa setup --recording                       # install the browser only
-fa record 'https://your-test-app.example/customers' --code-only --out recorded-cases/filter.spec.cjs
-fa replay recorded-cases/filter.spec.cjs --out runs/filter-check
-fa report runs/filter-check                # open the HTML report
-```
-
-Sequential recordings add a per-run suffix to eligible new record names and descriptions. Use `${runKey}` in workbook test data to generate other per-run values and reference them from steps and assertions. Convert an earlier recording with `fa export-excel FILE.spec.cjs`. See [Recording and replay](references/recording.md).
-
-### Generate cases from a page
-
-```bash
-fa run --mode generate --url 'https://your-test-app.example/module' --read-only
-```
-
-falcon explores and executes the page, and exports only cases whose assertions passed, under `generated-cases/`. To review cases before execution, use the [review plan workflow](references/review-plan.md).
-
-### Use a local model
-
-```bash
-fa setup --local-model                     # installs dependencies and downloads weights; needs extra disk and memory
-fa run --provider local --excel cases.xlsx --url URL --headless
-```
-
-Pass `--provider local` on every run. Without it the API is always used; installing weights does not switch the default. See [local model setup](references/setup.md#仅在用户明确要求时本地模型).
-
-## Use as an AI skill
-
-1. Place the whole repository, or the `laya-pilot/` directory from the [Release ZIP](https://github.com/anthonyli/laya-pilot/releases/latest), in your AI tool's skill directory.
-2. Run `node scripts/setup.mjs` there, then fill in the API settings (same fields as above) in `.env.local` in that directory.
-
-The `fa` command is not needed. Then give tasks in natural language:
-
-```text
-Use $laya-pilot to run every case in /absolute/path/cases.xlsx against https://your-test-app.example/module.
-Inspect the parse result first, then run headless and give me the report and failure evidence.
-
-Use $laya-pilot to generate read-only test cases for https://your-test-app.example/module.
-
-Use $laya-pilot to analyze /absolute/path/run/results.json and explain the failed steps.
-```
-
-- Given only a URL, the AI first asks whether to generate cases or run an existing workbook.
-- Say "remember the login" and the AI saves the login state, then reuses it next time after verifying it.
-- Analyzing an existing report needs no dependencies or API settings.
-
-## Reports
-
-Each run creates `runs/laya-pilot/<date_time>/` in the current directory. Share the whole directory:
-
-```text
-index.html     start here: reliability verdict, cases, a screenshot for every step
-summary.md     text report        results.json   machine-readable   results.xlsx   results table
-cases/         one directory per case with a screenshot for every step, e.g. 03-预期2-失败.png
-               (third capture, expectation 2, failed); cases that did not pass also keep trace.zip
-logs/          process files for troubleshooting
-```
-
-Run `fa report` from the directory where you ran the test to open the latest report. Use `fa report RUN_DIR` to open a specific run. The top of the page gives the verdict: **passed with complete evidence**, **passed but needs review** or **failed**, with the reasons, such as blocked cases, unverified expectations, page or API errors, or missing screenshots. A pass count alone does not tell you whether the result can be trusted; read the verdict.
-
-- Generated cases go to `generated-cases/` and include only cases that executed and passed assertions.
-- A passing `--inspect` only means the workbook is valid; page assertions decide whether a test passes.
-- Use `--out` for the report directory and `--case-file` for the generated workbook.
-
-See [reading reports](references/reports.md) (Chinese).
-
-## Scope
-
-Coverage today focuses on admin tables, filters, forms and CRUD. Complex approvals, multi-account permissions, file imports and Canvas need dedicated support, tracked in [Issues](https://github.com/anthonyli/laya-pilot/issues).
-
-## Try the demo
-
-```bash
-npm run demo        # then open http://127.0.0.1:8765/customers
-```
-
-The same server hosts a React 16 + Ant Design 3 workspace at `/react-demo/`. Its libraries load from a CDN. Start a recording with `fa record http://127.0.0.1:8765/react-demo/`. Open **Indicator Center → Realtime Indicator**, switch between **Edit Area** and **Run Area**, then return to **Edit Area** and select **Add**. Choose a template in the drawer, fill out the configuration, and save it. Hover over a row icon to see its action. Choose **Go Online** and confirm to see that record in **Run Area**. Data is saved in the current browser.
-
-The demo page and cases are in [examples/](examples/); try `examples/demo-cases.xlsx` with the URL above. [Intro video](https://github.com/user-attachments/assets/940b2562-41ff-47ed-a6e0-e179d4d0847d) · [YouTube](https://www.youtube.com/watch?v=aIZEEcTGM0w)
-
-## Development
-
-```text
-bin/           fa command entry
-scripts/       execution code (shared by the skill and the CLI), setup and packaging
-SKILL.md       AI skill entry
-references/    skill usage guides
-assets/        config template and Excel case template
-examples/      demo page and sample cases
-docs/          architecture and technical notes
-tests/         automated tests
-```
-
-```bash
-npm ci
-npm test && npm run test:browser && npm run format:check   # format check needs uv
-```
-
-Package the skill (creates `dist/laya-pilot-skill.zip`, without demo, tests, README or local configuration):
-
-```bash
-npm run skill:package
-npm run skill:check                                          # compare the ZIP with the sources
-python3 scripts/package_skill.py --install-to /path/to/installed-skill   # upgrade an installed copy, keeping its config and login state
-```
-
-See the [runtime guide](docs/local-runtime.md) for more verification options.
-
-[MIT License](LICENSE). Laya, Playwright and model weights follow their own licenses.
+[Examples](examples/) · [Workflow](docs/workflow.en.md) · [Development and testing](docs/local-runtime.md) · [Report an issue](https://github.com/anthonyli/laya-pilot/issues) · [MIT license for the CLI and skill](LICENSE)
