@@ -44,6 +44,16 @@ fa report                                     # 打开最近一轮报告
 
 将示例地址替换成测试环境的订单页。用例涉及新增、修改或删除时，在确认允许写入的测试环境中加 `--allow-write`。更多示例见[录制与回放](references/recording.md)和[用例生成](references/workflows.md)。
 
+## CLI 和桌面端共用的演示用例
+
+在本仓库运行 `npm run demo`，打开 `http://127.0.0.1:8765/customers`。两端都可以使用[同一份演示工作簿](examples/demo-cases.xlsx)中的 `D01 按客户名称搜索`。它搜索「Laya演示客户」，检查结果只有一行且页面显示该客户名称。
+
+```bash
+node bin/fa.mjs run --excel examples/demo-cases.xlsx --cases D01 --url http://127.0.0.1:8765/customers --headless --decision-strategy off
+```
+
+在 Falcon 桌面端，将上述网址设为项目地址，导入这份工作簿，主模块填「客户管理」，主模块地址填同一网址。点击「回放」右侧的箭头，选择 `D01`。
+
 ## AI skill
 
 从[发行页](https://github.com/anthonyli/laya-pilot/releases/latest)下载 `laya-pilot-skill.zip`，把解压后的 `laya-pilot/` 放入 AI 工具的 skill 目录。在该目录运行 `node scripts/setup.mjs` 并填写该目录的 `.env.local`，即可在 Codex 或 Cursor 中交代测试任务。例如：
