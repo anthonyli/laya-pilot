@@ -2050,7 +2050,7 @@ export class Engine {
                 at: new Date().toISOString(),
             };
             result.evidence.push(evidence);
-            if (this.config.replayLoginActive) return evidence.sequence;
+            if (this.config.replayLoginActive || this.config.loadTiming) return evidence.sequence;
             const label = { step: '步骤', assertion: '预期' }[evidence.phase] || evidence.phase;
             // e.g. 03-预期2-失败.jpg: order, phase and outcome are visible in the folder listing.
             const outcome = evidence.status ? `-${slug(evidence.status, 8)}` : '';
@@ -2260,6 +2260,7 @@ export class Engine {
                                 note: '录制没有留下点击目标。此步未执行，后续操作逐步核对页面。',
                             });
                         } else await this.step(text, steps[index + 1]);
+                        await this.config.loadTiming?.ready(this.page, index + 1);
                     } catch (error) {
                         status = '未完成';
                         throw error;
@@ -2295,6 +2296,12 @@ export class Engine {
                             scope: area,
                             status,
                         });
+                        await this.config.loadTiming?.record(
+                            index + 1,
+                            templateSteps[index],
+                            durationMs,
+                            status === '已完成',
+                        );
                         for (const event of this.events.slice(firstEvent))
                             event.evidence_sequence = sequence;
                     }
@@ -2441,7 +2448,11 @@ export class Engine {
             result.category = '环境接口故障';
             result.reason += '；页面未就绪且捕获HTTP5xx，不能据此判定产品功能错误';
         }
-        if (touchedPage && !this.config.replayLoginActive) {
+        if (
+            touchedPage &&
+            !this.config.replayLoginActive &&
+            (!this.config.loadTiming || result.status !== '通过')
+        ) {
             const screenshot = `${caseDir}/final.png`;
             try {
                 await this.page.screenshot({
