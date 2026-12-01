@@ -181,6 +181,7 @@ export async function runLoad(
             const settings = {
                 ...config,
                 user: account,
+                url: managed?.info.landingUrl || plan.url,
                 authAccount: account,
                 authSessionStorage: true,
                 authState: managed?.authState,
@@ -200,7 +201,6 @@ export async function runLoad(
                 viewport: { width: 1500, height: 980 },
             });
             try {
-                await restoreSessionStorage(context, saved, settings);
                 const session = {
                     account,
                     context,
@@ -229,7 +229,18 @@ export async function runLoad(
                 if (!login) {
                     const page = await context.newPage();
                     try {
+                        await restoreSessionStorage(page, saved, settings);
                         await session.authenticate(page);
+                        const origin = new URL(plan.url).origin;
+                        const sessionStorage = await page.evaluate((expected) => {
+                            if (location.origin !== expected) throw Error('登录后站点不匹配');
+                            const entries = Object.fromEntries(
+                                Object.entries(window.sessionStorage),
+                            );
+                            delete entries.__laya_auth_restored__;
+                            return entries;
+                        }, origin);
+                        await restoreSessionStorage(context, { origin, sessionStorage }, settings);
                     } finally {
                         await page.close();
                     }
@@ -293,6 +304,10 @@ export async function runLoad(
                             loadTiming: timing,
                         };
                         await page.goto(plan.url, { waitUntil: 'domcontentloaded' });
+                        if (await page.locator('input[type=password]:visible').count()) {
+                            await session.authenticate(page);
+                            await page.goto(plan.url, { waitUntil: 'domcontentloaded' });
+                        }
                         let result;
                         if (format === 'structured') {
                             const workflow = new Workflow(
@@ -366,6 +381,10 @@ export async function runLoadCommand(args) {
     const out = path.resolve(values.out || uniqueRunDirectory(projectRunsDirectory()));
     const controller = new AbortController();
     const stop = () => controller.abort();
+    const onMessage = (message) => {
+        if (message?.type === 'cancel') stop();
+    };
+    if (process.send) process.on('message', onMessage);
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     try {
@@ -378,6 +397,7 @@ export async function runLoadCommand(args) {
         console.log('压测报告 ' + path.join(out, 'index.html'));
         return result.cancelled ? 130 : passed ? 0 : 1;
     } finally {
+        process.off('message', onMessage);
         process.off('SIGINT', stop);
         process.off('SIGTERM', stop);
     }
