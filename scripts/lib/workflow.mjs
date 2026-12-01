@@ -1604,22 +1604,36 @@ export class Workflow {
                         };
                         this.diagnostics.setStep(c.failedStep);
                         const stepStarted = performance.now();
-                        await runReplayOperation(
-                            this.page,
-                            [c.id, '第' + (index + 1) + '步', step.target?.name || step.kind].join(
-                                ' · ',
-                            ),
-                            !step.kind.startsWith('assert-'),
-                            () => this.replayStep(step),
-                            () =>
-                                c.attempts.push({
-                                    step: '第' + (index + 1) + '步',
-                                    attempt: 1,
-                                    status: '人工确认',
-                                    durationMs: Math.round(performance.now() - stepStarted),
-                                    reason: '重新登录后由操作者确认上一步已完成。',
-                                }),
-                        );
+                        let completed = false;
+                        try {
+                            await runReplayOperation(
+                                this.page,
+                                [
+                                    c.id,
+                                    '第' + (index + 1) + '步',
+                                    step.target?.name || step.kind,
+                                ].join(' · '),
+                                !step.kind.startsWith('assert-'),
+                                () => this.replayStep(step),
+                                () =>
+                                    c.attempts.push({
+                                        step: '第' + (index + 1) + '步',
+                                        attempt: 1,
+                                        status: '人工确认',
+                                        durationMs: Math.round(performance.now() - stepStarted),
+                                        reason: '重新登录后由操作者确认上一步已完成。',
+                                    }),
+                            );
+                            await this.config.loadTiming?.ready(this.page, index + 1);
+                            completed = true;
+                        } finally {
+                            await this.config.loadTiming?.record(
+                                index + 1,
+                                step.target?.name || step.kind,
+                                performance.now() - stepStarted,
+                                completed,
+                            );
+                        }
                         c.failedStep = null;
                         this.diagnostics.setStep(null);
                     }

@@ -32,6 +32,7 @@ function rows(entries, highlight = false) {
 const recordingRows = [
     ['setup --recording', 'Install the test browser'],
     ['record URL', 'Save your actions as a test'],
+    ['load-test --plan FILE', 'Run a multi-account browser load test'],
     ['replay FILE', 'Run a saved test'],
     ['report', 'Open the latest HTML report'],
 ];
