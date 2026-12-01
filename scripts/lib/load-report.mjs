@@ -57,6 +57,7 @@ export function summarizeLoad(result) {
         const ok =
             !p.cancelled &&
             volumeOk &&
+            (Boolean(p.target.rounds) || peakOnline >= result.concurrency) &&
             p.rounds.length > 0 &&
             success.length === p.rounds.length &&
             steps.length > 0 &&
