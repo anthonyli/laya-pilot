@@ -534,3 +534,48 @@ test('verifies the committed cascader path against its open branch and keeps ord
     await page.locator('span').evaluate((el) => el.removeAttribute('title'));
     await assert.rejects(() => engine.step(step), /未确认选中/);
 });
+
+test('record and replay tag removal and an English calendar date across years', async (t) => {
+    const url = await servePage(
+        t,
+        `<div role="dialog">
+      <div class="ant-form-item"><div class="ant-form-item-label"><label>Portals</label></div>
+      <span class="ant-select-selection__choice"><span class="ant-select-selection__choice__content">Portal A</span>
+      <button class="ant-select-selection__choice__remove" onclick="this.parentNode.remove()">×</button></span></div>
+      <div class="ant-form-item"><div class="ant-form-item-label"><label>Date</label></div>
+      <span class="ant-calendar-picker" onclick="panel.hidden=false"><input id="chosen" readonly></span></div></div>
+      <div class="ant-calendar" id="panel" hidden><a class="ant-calendar-next-year-btn">Next year</a>
+      <input class="ant-calendar-input" onkeydown="if(event.key==='Enter'){chosen.value=this.value;panel.hidden=true}">
+      <table><tr><td title="December 7, 2029" onclick="chosen.value='2029-12-07';panel.hidden=true">7</td></tr></table></div>`,
+    );
+    const recording = await captureRecording({
+        url,
+        playwright: { chromium },
+        headless: true,
+        async onReady(page) {
+            await page.getByText('×').click();
+            await page.locator('#chosen').click();
+            await page.getByText('Next year').click();
+            await page.getByTitle('December 7, 2029').click();
+            await page.getByRole('button', { name: '完成录制' }).click();
+        },
+    });
+    const steps = generateRecordedCases(recording).cases.flatMap((item) => lines(item.steps));
+    assert.deepEqual(steps.slice(1), [
+        '在弹窗的「Portals」移除已选项「Portal A」',
+        '在弹窗的「Date」选择日期「2029-12-07」',
+    ]);
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    let run;
+    new Function('require', renderRecordingSpec(recording))(() => ({
+        test: (_title, fn) => {
+            run = fn;
+        },
+        expect,
+    }));
+    await run({ page });
+    assert.equal(await page.locator('#chosen').inputValue(), '2029-12-07');
+    assert.equal(await page.getByText('Portal A').count(), 0);
+});

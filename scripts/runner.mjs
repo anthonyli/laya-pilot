@@ -53,6 +53,12 @@ const arg = (n, d) => {
     if (!args[i + 1] || args[i + 1].startsWith('--')) throw Error(n + '缺少参数');
     return args[i + 1];
 };
+function booleanOption(name, fallback) {
+    const value = arg(name);
+    if (value === undefined) return fallback;
+    if (!['true', 'false'].includes(value)) throw Error(name + ' 需要 true 或 false');
+    return value === 'true';
+}
 const flag = (n) => args.includes(n);
 await loadLocalEnvironment(dataRoot);
 const fileConfig = await loadProjectConfig(arg('--config', ''));
@@ -96,6 +102,8 @@ const config = {
     manualLogin: flag('--manual-login'),
     keepOpen: flag('--keep-open'),
     dryRun: flag('--inspect'),
+    randomDropdown: booleanOption('--random-dropdown', true),
+    randomText: booleanOption('--random-text', false),
     reloadEachCase: flag('--reload-each-case'),
     language: option('--language', 'TEST_LANGUAGE', 'language', 'auto'),
     pageTimeout: Number(arg('--page-timeout', '18000')),
@@ -117,6 +125,16 @@ const config = {
         ),
     ),
 };
+config.freshSession = flag('--fresh-session');
+if (config.freshSession) {
+    // The case owns the login page, including when project defaults specify an identity.
+    config.user = '';
+    config.authState = '';
+    config.authCheck = '';
+    config.authReset = false;
+    config.authSessionStorage = false;
+    config.manualLogin = false;
+}
 config.preferPassword = Boolean(config.user && process.env.TEST_PASSWORD);
 
 async function secret(label = '登录密码', envName = 'TEST_PASSWORD') {
@@ -253,7 +271,7 @@ async function main() {
             'falcon · 用例回归\n执行：node scripts/runner.mjs --excel 用例.xlsx --url 页面地址 --headless；自动识别普通用例或结构化计划\n检查：node scripts/runner.mjs --excel 用例.xlsx --inspect\n生成：node scripts/runner.mjs --mode generate --url 页面地址 [--template-excel 模板.xlsx] [--case-file 用例.xlsx]\n旧命令兼容：node scripts/runner.mjs --mode execute --case-file 用例.xlsx [--url 页面地址]\n--allow-write：允许已授权的写操作；--cases：仅普通Excel编号筛选。\n--config 配置.json；--provider local|api；--browser-provider playwright；--browser-channel chrome|chromium；--headless。API地址和模型名称需自行配置，密钥由LAYA_API_KEY或隐藏输入提供。',
         );
         console.log(
-            '--auth-state 文件：保存/复用登录态；--auth-reset：重新登录；--auth-check CSS：登录成功标记；--auth-session-storage：保存当前站点 sessionStorage',
+            '--fresh-session：从未登录状态执行用例；--auth-state 文件：保存/复用登录态；--auth-reset：重新登录；--auth-check CSS：登录成功标记；--auth-session-storage：保存当前站点 sessionStorage',
         );
         console.log(
             '--excel 自动识别工作簿并默认执行全部用例，不按历史结果或类型筛选；普通Excel可用--cases指定编号。',
@@ -508,6 +526,7 @@ async function main() {
     const requestedUrl = config.url;
     config.explicitAuthCheck = config.authCheck;
     const managed =
+        !config.freshSession &&
         !config.authState &&
         !config.authReset &&
         (await findRecordingAuth(authRoot, requestedUrl, config.user || recordedAccount));

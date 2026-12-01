@@ -2,7 +2,7 @@
 
 在企业管理后台操作一次，把流程录成 Excel 测试用例。下次发版时，在 Falcon 桌面端点「回放」，就能看到哪一步通过、哪一步失败，以及当时的页面截图。
 
-**下载桌面版 v0.3.3**　[Mac · Apple 芯片](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/falcon-0.3.3-macOS-arm64.dmg) · [Mac · Intel 芯片](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/falcon-0.3.3-macOS-x64.dmg) · [Windows · x64](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/Falcon-0.3.3-Windows-x64.exe)
+**下载桌面版 v0.3.4**　[Mac · Apple 芯片](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/falcon-0.3.4-macOS-arm64.dmg) · [Mac · Intel 芯片](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/falcon-0.3.4-macOS-x64.dmg) · [Windows · x64](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/Falcon-0.3.4-Windows-x64.exe)
 
 [English](README.en.md) · [更新说明](references/changelog.md) · [命令行](#命令行) · [用户交流群](#用户交流群)
 
@@ -29,7 +29,7 @@
 要在终端或 CI 运行，先准备 Node.js 20+，再安装独立的 `fa` 命令。
 
 ```bash
-npm install -g github:anthonyli/laya-pilot#v0.3.3
+npm install -g github:anthonyli/laya-pilot#v0.3.4
 fa --version
 ```
 

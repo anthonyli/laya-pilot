@@ -8,6 +8,28 @@ import {
     recordedSelectTrigger,
 } from './recorded-select.mjs';
 
+// Runs in the browser so native length and format constraints apply before filling.
+export function randomizedText(input, recorded) {
+    if (!(
+        input instanceof HTMLTextAreaElement ||
+        (input instanceof HTMLInputElement && ['text', 'email'].includes(input.type))
+    ))
+        return recorded;
+    const suffix = Array.from(crypto.getRandomValues(new Uint8Array(6)), (n) =>
+        (n % 36).toString(36),
+    ).join('');
+    const email = /^([^@\s]+)(@[^@\s]+)$/.exec(recorded);
+    const prefix = email ? email[1] : recorded;
+    const domain = email ? email[2] : '';
+    const limit = input.maxLength < 0 ? Infinity : input.maxLength - domain.length;
+    if (limit < 2) return recorded;
+    const token = suffix.slice(0, limit - 1);
+    const candidate = prefix.slice(0, limit - token.length) + token + domain;
+    const probe = input.cloneNode(false);
+    probe.value = candidate;
+    return candidate.length >= input.minLength && probe.validity.valid ? candidate : recorded;
+}
+
 // The model sees names and the requested purpose. Its result is always mapped back
 // to one of the supplied live controls or options before the browser acts.
 export async function chooseReplayName(laya, prompt, names, config, meta) {

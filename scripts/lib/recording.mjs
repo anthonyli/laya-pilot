@@ -107,8 +107,9 @@ async function recordExcel(url, output, options, channel, storageState) {
         url: url.href,
         channel,
         storageState,
-        authRoot,
-        loginAsSetup: Boolean(process.env.LAYA_DESKTOP_SESSION),
+        authRoot: options['fresh-session'] ? undefined : authRoot,
+        freshSession: options['fresh-session'],
+        loginAsSetup: !options['fresh-session'] && Boolean(process.env.LAYA_DESKTOP_SESSION),
         user: options.user || process.env.TEST_USER,
         authReset: options['auth-reset'],
         authCheck: options['auth-check'] || process.env.TEST_AUTH_CHECK,
@@ -213,7 +214,10 @@ async function record(root, input, options) {
     const channel = options['browser-channel'] || process.env.BROWSER_CHANNEL?.trim() || '';
     if (channel && !channels.includes(channel))
         throw Error(`浏览器通道可选 ${channels.join('、')}`);
-    const storage = options['storage-state'] && path.resolve(options['storage-state']);
+    const storage =
+        options['storage-state'] && !options['fresh-session']
+            ? path.resolve(options['storage-state'])
+            : undefined;
     if (storage) await fs.access(storage);
     if (!options['code-only']) return recordExcel(url, output, options, channel, storage);
 
@@ -471,6 +475,7 @@ export async function runRecordingCommand(command, args) {
                 'browser-channel': { type: 'string' },
                 'storage-state': { type: 'string' },
                 user: { type: 'string' },
+                'fresh-session': { type: 'boolean' },
                 'auth-reset': { type: 'boolean' },
                 'auth-check': { type: 'string' },
                 'ui-adapter': { type: 'string' },
@@ -493,6 +498,7 @@ export async function runRecordingCommand(command, args) {
                   '--out FILE                Save to a new .spec.cjs file',
                   '--excel-out FILE          Choose the companion .xlsx output',
                   '--user NAME               Choose a saved account on this site',
+                  '--fresh-session           Record the login page in an isolated session',
                   '--auth-reset              Start without a saved login',
                   '--auth-check SELECTOR     Verify a marker on the authenticated page',
                   '--ui-adapter FILE         Load a project UI adapter (JSON)',

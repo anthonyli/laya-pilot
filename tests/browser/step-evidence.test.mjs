@@ -586,3 +586,50 @@ test('a missing click preserves its evidence, verifies the form before Save and 
         }
     }, form);
 });
+
+test('project input settings independently control recorded account text and dropdowns', async () => {
+    const content =
+        '<h1>Users</h1><div role="dialog"><input aria-label="Login Account"><label>Organization<select><option>KGroup</option><option>Other</option></select></label></div>';
+    await fixture(async (out, url) => {
+        const browser = await chromium.launch();
+        try {
+            for (const randomText of [false, true]) {
+                for (const randomDropdown of [false, true]) {
+                    const page = await browser.newPage();
+                    const engine = new Engine(page, null, {
+                        url,
+                        out,
+                        origins: [url],
+                        maxSteps: 5,
+                        data: {},
+                        delay: 0,
+                        randomText,
+                        randomDropdown,
+                        decisionStrategy: 'off',
+                    });
+                    const result = await engine.runCase(
+                        caseInput(url, {
+                            id: 'REC-001',
+                            title: 'OK · 新增',
+                            expected: '页面显示「Users」',
+                            steps: '在弹窗的「Login Account」输入框中输入「test」\n在「Organization」下拉框中随机选择，无法随机时使用录制值「KGroup」',
+                        }),
+                    );
+                    assert.equal(result.status, '通过', result.reason);
+                    const account = await page.getByLabel('Login Account').inputValue();
+                    if (randomText) assert.match(account, /^test[a-z0-9]{6}$/);
+                    else assert.equal(account, 'test');
+                    if (!randomDropdown)
+                        assert.equal(await page.locator('select').inputValue(), 'KGroup');
+                    assert.match(
+                        engine.events.find((e) => e.action === 'dynamic-option').note,
+                        randomDropdown ? /任一可用选项/ : /使用录制值/,
+                    );
+                    await page.close();
+                }
+            }
+        } finally {
+            await browser.close();
+        }
+    }, content);
+});

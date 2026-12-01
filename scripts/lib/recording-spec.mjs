@@ -12,6 +12,7 @@ import { selectOptionName, selectOptionChoices } from './ui-adapter-select.mjs';
 import { businessResponseFailed } from './diagnostics.mjs';
 import {
     clickRecordedSelectTrigger,
+    replayFormChoice,
     recordedFormItem,
     recordedSelectOption,
     recordedSelectSearch,
@@ -127,7 +128,12 @@ export function renderRecordingSpec(recording, channel) {
             `const editorKeys = ${JSON.stringify(editorKeys)};`,
             replayEditorOperation.toString(),
         );
+    const formChoices = recording.actions.some((a) =>
+        ['closeSelect', 'pickDate', 'removeTag'].includes(a.target?.locator),
+    );
+    if (formChoices) statements.push(replayFormChoice.toString());
     if (
+        formChoices ||
         recording.actions.some(
             (action) =>
                 ['formNumber', 'fieldSelect', 'selectSearch'].includes(action.target?.locator) ||
@@ -136,6 +142,7 @@ export function renderRecordingSpec(recording, channel) {
     )
         statements.push(recordedFormItem.toString());
     if (
+        formChoices ||
         recording.actions.some(
             (action) => action.target?.locator === 'fieldSelect' || action.target?.field,
         )
@@ -146,6 +153,7 @@ export function renderRecordingSpec(recording, channel) {
     if (recording.actions.some((action) => action.target?.locator === 'selectSearch'))
         statements.push(recordedSelectSearch.toString());
     if (
+        formChoices ||
         recording.actions.some((action) =>
             ['formNumber', 'fieldSelect', 'selectOption', 'selectSearch'].includes(
                 action.target?.locator,
@@ -253,6 +261,20 @@ export function renderRecordingSpec(recording, channel) {
         if (action.kind === 'click' && action.target?.locator === 'createdRowIcon') {
             statements.push(
                 `    await clickCreatedRowIcon(page, createdRecord, ${JSON.stringify(action.target.name)});`,
+            );
+            continue;
+        }
+        if (
+            action.kind === 'click' &&
+            ['closeSelect', 'pickDate', 'removeTag'].includes(action.target?.locator)
+        ) {
+            const field = action.target;
+            const scope =
+                field.scope === '弹窗'
+                    ? `page.locator(${JSON.stringify(ui.dialog)}).filter({visible:true})`
+                    : 'page';
+            statements.push(
+                `    await replayFormChoice(page, ${scope}, selectMarkup, ${JSON.stringify(field.locator)}, ${JSON.stringify(field.name)}, ${JSON.stringify(action.value)});`,
             );
             continue;
         }

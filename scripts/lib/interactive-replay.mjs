@@ -17,7 +17,8 @@ export function hasReplayLogin(page) {
 }
 
 export async function restoreReplayLogin(config) {
-    if (!prompt || config.headless || config.authState || config.authReset) return;
+    if (config.freshSession || !prompt || config.headless || config.authState || config.authReset)
+        return;
     const cached = await findRecordingAuth(config.credentialRoot, config.url, config.user);
     if (!cached) return;
     config.authState = cached.authState;
@@ -27,7 +28,7 @@ export async function restoreReplayLogin(config) {
 }
 
 export function attachReplayLogin(page, context, config) {
-    if (!prompt || config.headless) return;
+    if (config.freshSession || !prompt || config.headless) return;
     const session = { context, config, prompt, moduleRoutes: config.moduleRoutes };
     sessions.set(page, session);
     page.on('response', (response) => {

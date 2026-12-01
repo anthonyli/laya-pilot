@@ -236,3 +236,25 @@ test('a field waits for the newly opened dialog to mount', async (t) => {
     await engine.step('在弹窗的「Description」输入框中输入「metric」');
     assert.equal(await page.getByRole('textbox').inputValue(), 'metric');
 });
+
+test('a committed organization tree can cover the next Role trigger until dismissed', async (t) => {
+    const { engine, page } = await form(
+        t,
+        `
+        <div role="dialog" onkeydown="if(event.key==='Escape')this.remove()">
+        <h2>Add User</h2><input id="org" role="combobox" aria-label="Organization" aria-controls="tree"
+          aria-expanded="true" onclick="tree.hidden=true;this.setAttribute('aria-expanded','false')">
+        <div id="role" role="combobox" aria-label="Role" style="position:absolute;top:60px;height:30px;width:140px"
+          onclick="this.setAttribute('aria-expanded','true')"><input></div>
+        <div id="tree" class="tntd-rc-select-dropdown" style="position:absolute;top:50px;width:180px;height:80px">Account</div>
+        </div>`,
+    );
+    await page.locator('h2').evaluate((el) =>
+        el.addEventListener('mousedown', () => {
+            document.querySelector('#tree').hidden = true;
+        }),
+    );
+    await engine.step('在弹窗中点击「Role」字段的下拉框');
+    assert.equal(await page.locator('#tree').isVisible(), false);
+    assert.equal(await page.locator('#role').getAttribute('aria-expanded'), 'true');
+});

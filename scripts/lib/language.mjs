@@ -81,6 +81,17 @@ export function replayData(defaults, overrides, runId) {
     return values;
 }
 export function describe(step) {
+    const choice = step.match(/^在(弹窗的)?「([^」]+)」(移除已选项|选择日期)「([^」]+)」$/);
+    if (choice && (choice[3] !== '选择日期' || /^\d{4}-\d{2}-\d{2}$/.test(choice[4])))
+        return {
+            verb: choice[3] === '选择日期' ? 'pickDate' : 'removeTag',
+            target: choice[2],
+            value: choice[4],
+            ...(choice[1] && { scope: 'dialog' }),
+        };
+    const close = step.match(/^收起(弹窗的)?「([^」]+)」下拉框$/);
+    if (close)
+        return { verb: 'closeSelect', target: close[2], ...(close[1] && { scope: 'dialog' }) };
     const tab = step.match(/^切换到浏览器标签页 ([1-9]\d*)（(https?:\/\/[^/?#\s]+)）$/);
     if (tab && URL.canParse(tab[2]) && new URL(tab[2]).origin === tab[2])
         return { verb: 'switchTab', target: tab[1], origin: tab[2] };
@@ -104,7 +115,7 @@ export function describe(step) {
     let m;
     if (
         (m = step.match(
-            /^(在弹窗中)?点击「(save|submit|保存|提交|保存并关闭)」按钮并验证新增记录$/i,
+            /^(在弹窗中)?点击「(save|submit|ok|确定|保存|提交|保存并关闭)」按钮并验证新增记录$/i,
         ))
     )
         return {
