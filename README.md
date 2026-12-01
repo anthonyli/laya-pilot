@@ -2,7 +2,7 @@
 
 在企业管理后台操作一次，把流程录成 Excel 测试用例。下次发版时，在 Falcon 桌面端点「回放」，就能看到哪一步通过、哪一步失败，以及当时的页面截图。
 
-**下载桌面版 v0.3.3**　[Mac · Apple 芯片](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/falcon-0.3.3-macOS-arm64.dmg) · [Mac · Intel 芯片](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/falcon-0.3.3-macOS-x64.dmg) · [Windows · x64](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/Falcon-0.3.3-Windows-x64.exe)
+**下载桌面版 v0.3.4**　[Mac · Apple 芯片](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/falcon-0.3.4-macOS-arm64.dmg) · [Mac · Intel 芯片](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/falcon-0.3.4-macOS-x64.dmg) · [Windows · x64](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/Falcon-0.3.4-Windows-x64.exe)
 
 [English](README.en.md) · [更新说明](references/changelog.md) · [命令行](#命令行) · [用户交流群](#用户交流群)
 
@@ -29,7 +29,7 @@
 要在终端或 CI 运行，先准备 Node.js 20+，再安装独立的 `fa` 命令。
 
 ```bash
-npm install -g github:anthonyli/laya-pilot#v0.3.3
+npm install -g github:anthonyli/laya-pilot#v0.3.4
 fa --version
 ```
 
@@ -69,3 +69,27 @@ node bin/fa.mjs run --excel examples/demo-cases.xlsx --cases D01 --url http://12
 | <img src="docs/images/wechat-group.png" alt="微信交流群二维码" width="220"> | <img src="docs/images/douyin-group.png" alt="抖音交流群二维码" width="220"> |
 
 [示例页面与用例](examples/) · [工作流程](docs/workflow.md) · [开发与验证](docs/local-runtime.md) · [反馈问题](https://github.com/anthonyli/laya-pilot/issues) · [CLI 与 skill 的 MIT 许可证](LICENSE)
+
+### 多账号并发压测
+
+执行 `fa load-test --plan load.json --out ./load-report`，打开生成的 `index.html` 或 `results.xlsx`。配置文件示例：
+
+```json
+{
+    "excel": "cases.xlsx",
+    "case": "REC-002",
+    "url": "https://example.test/app",
+    "role": "操作员",
+    "accounts": ["tester-a", "tester-b"],
+    "concurrency": 2,
+    "slaSeconds": 5,
+    "phases": [
+        { "name": "重复执行", "rounds": 20 },
+        { "name": "峰值", "durationSeconds": 3600, "perHour": 500 },
+        { "name": "生产目标", "durationSeconds": 3600, "perHour": 750 }
+    ],
+    "steps": { "1": { "name": "查看详情", "thinkSeconds": 5, "readySelector": "#detail" } }
+}
+```
+
+每一阶段独立运行。轮数和每小时目标由所有账号合计。定时阶段在截止时间停止发起新一轮，窗口后完成的交易单列。每个账号使用本项目保存的登录态或凭据。首次自动登录也可用 `passwordEnv` 按账号指定以 `FALCON_LOAD_PASSWORD_` 开头的环境变量名。使用实际页面的就绪元素计时，思考时间从响应样本中排除。含写入操作的用例须显式设置 `allowWrite: true`。

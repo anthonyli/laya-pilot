@@ -2,7 +2,7 @@
 
 Record a workflow in your admin app and save it as an Excel test case. When the next release is ready, replay the case in Falcon to see which steps passed, where a check failed, and what the page looked like at that moment.
 
-**Download Falcon Desktop v0.3.3** · [Mac (Apple silicon)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/falcon-0.3.3-macOS-arm64.dmg) · [Mac (Intel)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/falcon-0.3.3-macOS-x64.dmg) · [Windows (x64)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.3/Falcon-0.3.3-Windows-x64.exe)
+**Download Falcon Desktop v0.3.4** · [Mac (Apple silicon)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/falcon-0.3.4-macOS-arm64.dmg) · [Mac (Intel)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/falcon-0.3.4-macOS-x64.dmg) · [Windows (x64)](https://github.com/anthonyli/laya-pilot/releases/download/v0.3.4/Falcon-0.3.4-Windows-x64.exe)
 
 [中文](README.md) · [Changelog](references/changelog.md) · [Command line](#command-line) · [Community groups](#community-groups)
 
@@ -29,7 +29,7 @@ The desktop installer includes the test runner. To write your first case in Exce
 To run cases from a terminal or CI, install Node.js 20 or later and the standalone `fa` CLI.
 
 ```bash
-npm install -g github:anthonyli/laya-pilot#v0.3.3
+npm install -g github:anthonyli/laya-pilot#v0.3.4
 fa --version
 ```
 

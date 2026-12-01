@@ -17,6 +17,7 @@ import { resolveUiAdapters } from './ui-adapters.mjs';
 import { replayEditorOperation } from './recorded-editor.mjs';
 import {
     clickRecordedSelectTrigger,
+    replayFormChoice,
     recordedSelectOption,
     selectSelectors,
 } from './recorded-select.mjs';
@@ -26,10 +27,11 @@ import {
     cascaderOption,
     committedSelection,
     replayInteger,
+    randomizedText,
     resolveReplayField,
     stillMatched,
 } from './replay-fields.mjs';
-import { addCreateVerification } from './recording-cases.mjs';
+import { addCreateVerification, variableRecordedTextSteps } from './recording-cases.mjs';
 import {
     createExpectation,
     saveConfirmationButton,
@@ -1273,6 +1275,15 @@ export class Engine {
         if (++this.actions > limit)
             throw new Halt('达到步骤上限', `本用例达到最大操作次数（${limit}），停止继续尝试`);
         console.log('  步骤：' + text);
+        if (spec.recordedFallback && this.config.randomDropdown === false) {
+            spec = {
+                ...spec,
+                optionGoal: undefined,
+                value: spec.recordedFallback,
+                recordedFallback: undefined,
+            };
+            this.noteOption(spec.field || spec.target, '使用录制值', spec.value);
+        }
         if (spec.verb === 'switchTab') {
             this.page = await this.selectTab(Number(spec.target), spec.origin);
             this.activeTabOrigin = spec.origin;
@@ -1360,7 +1371,18 @@ export class Engine {
         const verb = spec.verb;
         let control;
         let action = verb;
-        if (verb === 'createdRowIcon') {
+        if (['closeSelect', 'pickDate', 'removeTag'].includes(verb)) {
+            const scope = spec.scope === 'dialog' ? await this.exactDialog() : this.page;
+            await replayFormChoice(
+                this.page,
+                scope,
+                this.selectMarkup,
+                verb,
+                spec.target,
+                spec.value,
+            );
+            control = { name: spec.target, role: verb === 'pickDate' ? 'textbox' : 'combobox' };
+        } else if (verb === 'createdRowIcon') {
             if (!this.config.allowWrite)
                 throw new Halt('写入未启用', '录制的新增记录操作需要写入授权。');
             const record = this.createdRecord || this.previousCreatedRecord;
@@ -1563,6 +1585,19 @@ export class Engine {
                 this.noteFieldMatch(spec.target, found.control.name);
             if (verb === 'fill' || verb === 'clear') {
                 if (spec.range) spec.value = await replayInteger(found.locator, spec.range);
+                if (this.randomTextSteps?.has(text) && verb === 'fill') {
+                    const value = await found.locator.evaluate(randomizedText, spec.value);
+                    if (value !== spec.value) {
+                        spec.value = value;
+                        this.events.push({
+                            phase: this.phase,
+                            action: 'dynamic-fill',
+                            field: spec.target,
+                            value,
+                            note: `项目随机填值：${spec.target} → ${value}`,
+                        });
+                    }
+                }
                 await found.locator.fill(verb === 'clear' ? '' : spec.value);
                 if ((await found.locator.inputValue()) !== (verb === 'clear' ? '' : spec.value))
                     throw new Halt('操作未生效', '填写后的实际输入值不一致');
@@ -2050,7 +2085,7 @@ export class Engine {
                 at: new Date().toISOString(),
             };
             result.evidence.push(evidence);
-            if (this.config.replayLoginActive) return evidence.sequence;
+            if (this.config.replayLoginActive || this.config.loadTiming) return evidence.sequence;
             const label = { step: '步骤', assertion: '预期' }[evidence.phase] || evidence.phase;
             // e.g. 03-预期2-失败.jpg: order, phase and outcome are visible in the folder listing.
             const outcome = evidence.status ? `-${slug(evidence.status, 8)}` : '';
@@ -2086,6 +2121,9 @@ export class Engine {
             const templateSteps = lines(c.steps);
             let steps = lines(variables(c.steps, data));
             let expected = lines(variables(c.expected, data));
+            this.randomTextSteps = this.config.randomText
+                ? variableRecordedTextSteps(c, data, templateSteps, steps, expected)
+                : null;
             const preconditions = lines(variables(c.preconditions, data));
             if (data.recordedScene?.kind === 'create') {
                 steps = addCreateVerification(steps);
@@ -2260,6 +2298,7 @@ export class Engine {
                                 note: '录制没有留下点击目标。此步未执行，后续操作逐步核对页面。',
                             });
                         } else await this.step(text, steps[index + 1]);
+                        await this.config.loadTiming?.ready(this.page, index + 1);
                     } catch (error) {
                         status = '未完成';
                         throw error;
@@ -2295,6 +2334,12 @@ export class Engine {
                             scope: area,
                             status,
                         });
+                        await this.config.loadTiming?.record(
+                            index + 1,
+                            templateSteps[index],
+                            durationMs,
+                            status === '已完成',
+                        );
                         for (const event of this.events.slice(firstEvent))
                             event.evidence_sequence = sequence;
                     }
@@ -2441,7 +2486,11 @@ export class Engine {
             result.category = '环境接口故障';
             result.reason += '；页面未就绪且捕获HTTP5xx，不能据此判定产品功能错误';
         }
-        if (touchedPage && !this.config.replayLoginActive) {
+        if (
+            touchedPage &&
+            !this.config.replayLoginActive &&
+            (!this.config.loadTiming || result.status !== '通过')
+        ) {
             const screenshot = `${caseDir}/final.png`;
             try {
                 await this.page.screenshot({

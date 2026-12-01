@@ -20,6 +20,11 @@ async function main() {
         if (args.length > 2) throw Error(`Usage: ${cmd('help [COMMAND]')}`);
         args = args.length === 2 ? [args[1], '--help'] : [];
     }
+    if (args[0] === 'load-test') {
+        const { runLoadCommand } = await import('./lib/load-execution.mjs');
+        process.exitCode = await runLoadCommand(args.slice(1));
+        return;
+    }
     if (args[0] === 'replay' && args[1]?.toLowerCase().endsWith('.xlsx')) {
         args = ['--excel', args[1], ...args.slice(2)];
     }

@@ -109,6 +109,22 @@ function manualExpectation(action, replacements) {
 }
 
 function actionStep(action, row, values, replacements) {
+    const field = action.target;
+    if (
+        action.kind === 'click' &&
+        ['removeTag', 'pickDate', 'closeSelect'].includes(field?.locator) &&
+        workbookText(field.name) &&
+        !field.row &&
+        !field.rowAmbiguous
+    ) {
+        const where = field.scope === '弹窗' ? '弹窗的' : '';
+        if (field.locator === 'closeSelect') return [`收起${where}「${field.name}」下拉框`];
+        if (workbookText(action.value))
+            return [
+                `在${where}「${field.name}」${field.locator === 'pickDate' ? '选择日期' : '移除已选项'}「${action.value}」`,
+            ];
+        return null;
+    }
     if (action.kind === 'editor') return [editorStep(action.operation)];
     if (action.kind === 'click' && action.target?.locator === 'createdRowIcon')
         return [`点击本轮刚新增记录的「${action.target.name}」操作图标`];
@@ -603,6 +619,39 @@ function outcomeReview(reason, kind) {
         reason === '无法确认本次查询的结果变化。' ||
         (kind === 'create' && reason === '未观察到唯一可验证的记录变化。')
     );
+}
+
+// Legacy split workbooks identify creation in the title instead of recordedScene.
+export function variableRecordedTextSteps(c, data, templates, steps, expected) {
+    const eligible = new Set();
+    if (
+        !/^REC-\d+$/.test(c.id) ||
+        !(data.recordedScene?.kind === 'create' || /(?:^| · )新增$/.test(c.title))
+    )
+        return eligible;
+    const literalFill = /^在(?:弹窗的)?「[^」]+」输入框中输入「[^」]+」$/;
+    for (const [index, template] of templates.entries()) {
+        if (!literalFill.test(template) || template.includes('${')) continue;
+        const field = describe(template);
+        if (
+            !field.value ||
+            /密码|验证码|令牌|搜索|查询|password|secret|token|otp|search|filter/i.test(field.target)
+        )
+            continue;
+        const literal = '「' + field.value + '」';
+        // Selecting an unrelated option of the same name does not bind the text field.
+        const referencesValue = steps.slice(index + 1).some((step) => {
+            if (!step.includes(literal)) return false;
+            const next = describe(step);
+            return (
+                !['fill', 'select', 'removeTag'].includes(next.verb) &&
+                next.recordedRole !== 'fieldOption'
+            );
+        });
+        if (!referencesValue && !expected.some((line) => line.includes(literal)))
+            eligible.add(steps[index]);
+    }
+    return eligible;
 }
 
 export function restoreRecordedCase(c, site) {

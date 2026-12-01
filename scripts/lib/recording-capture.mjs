@@ -455,6 +455,84 @@ function installRecorder(
         return target;
     }
     let openedField;
+    let calendarField;
+    function componentClick(el) {
+        const calendar = el.closest('.ant-calendar,.ant-picker-dropdown');
+        if (calendar && calendarField) {
+            const cell = el.closest('td[title]');
+            if (cell) {
+                const raw = cell.title;
+                const parts = raw.match(/^(\d{4})[-年](\d{1,2})[-月](\d{1,2})日?$/);
+                let date = parts
+                    ? parts
+                          .slice(1)
+                          .map((v) => v.padStart(2, '0'))
+                          .join('-')
+                    : null;
+                if (!date && /^[A-Za-z]+ \d{1,2}, \d{4}$/.test(raw)) {
+                    const parsed = new Date(raw);
+                    if (Number.isFinite(+parsed))
+                        date = [parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate()]
+                            .map((n) => String(n).padStart(2, '0'))
+                            .join('-');
+                }
+                if (
+                    !date ||
+                    cell.closest(
+                        '[aria-disabled=true],.ant-calendar-disabled-cell,.ant-picker-cell-disabled',
+                    )
+                )
+                    return false;
+                emit({ kind: 'click', target: calendarField, value: date });
+                calendarField = null;
+                return true;
+            }
+            return !!el.closest(
+                '.ant-calendar-prev-year-btn,.ant-calendar-next-year-btn,.ant-calendar-prev-month-btn,.ant-calendar-next-month-btn,.ant-picker-header button',
+            );
+        }
+        calendarField = null;
+        const picker = el.closest('.ant-calendar-picker,.ant-picker');
+        const remove = el.closest(
+            '.ant-select-selection__choice__remove,.ant-select-selection-item-remove',
+        );
+        if (picker || remove) {
+            const name = formItemLabel(el, selectMarkup);
+            if (!name || el.closest(rowSelector)) return false;
+            const target = targetFor(el, {
+                role: picker ? 'textbox' : 'combobox',
+                name,
+                locator: picker ? 'pickDate' : 'removeTag',
+            });
+            if (picker) {
+                calendarField = target;
+                return true;
+            }
+            const tag = remove.closest('.ant-select-selection__choice,.ant-select-selection-item');
+            const value = text(
+                tag?.querySelector(
+                    '.ant-select-selection__choice__content,.ant-select-selection-item-content',
+                )?.textContent,
+            );
+            if (!value) return false;
+            emit({ kind: 'click', target, value });
+            return true;
+        }
+        if (
+            openedField &&
+            el.closest(dialogSelector) &&
+            el.matches('div,section,form,h1,h2,h3') &&
+            !el.closest(
+                selectMarkup.popup + ',' + selectMarkup.item + ',button,a,[role=button],[onclick]',
+            ) &&
+            !text(el.childElementCount ? '' : el.textContent)
+        ) {
+            emit({ kind: 'click', target: { ...openedField.target, locator: 'closeSelect' } });
+            openedField = null;
+            return true;
+        }
+        return false;
+    }
     function comboboxName(element) {
         return text(
             labelled(element, 'aria-labelledby') ||
@@ -994,7 +1072,7 @@ function installRecorder(
                     return;
                 }
             }
-            if (recordSelectClick(path[0])) return;
+            if (componentClick(path[0]) || recordSelectClick(path[0])) return;
             const controlName = element && identify(element)?.name;
             const icon =
                 !controlName || /^(?:icon|图标)\s*[:：]/i.test(controlName)
@@ -1265,6 +1343,7 @@ export async function captureRecording({
     storageState,
     onReady,
     loginAsSetup = false,
+    freshSession = false,
     authRoot,
     user,
     authReset,
@@ -1383,7 +1462,7 @@ export async function captureRecording({
                 onAuth('此站点的登录态已失效，请在浏览器中重新登录。');
             }
         }
-        let attempt = !saved && user && authCheck ? { url, account: user } : null;
+        let attempt = authRoot && !saved && user && authCheck ? { url, account: user } : null;
         let draft;
         let saving;
         let saveError;
@@ -1713,6 +1792,7 @@ export async function captureRecording({
             );
         };
         const loginWatch =
+            !freshSession &&
             loginRoute &&
             !(loginAsSetup && bareRequest) &&
             setInterval(() => {

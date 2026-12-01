@@ -180,16 +180,63 @@ export function recordedSelectTrigger(scope, page, name, markup) {
 export async function clickRecordedSelectTrigger(trigger, markup) {
     // Some single-select trees keep the popup open after committing a choice.
     // Move focus to the requested field if that popup intercepts its click.
-    await trigger.evaluate((el, popup) => {
-        const box = el.getBoundingClientRect();
-        const hit = el.ownerDocument.elementFromPoint(
-            box.x + box.width / 2,
-            box.y + box.height / 2,
-        );
-        if (!hit || el.contains(hit) || !hit.closest(popup)) return;
-        const input = el.matches('[role=combobox]') ? el : el.querySelector('[role=combobox]');
-        input?.focus({ preventScroll: true });
-    }, markup.popup);
+    const dismissTarget = await trigger.evaluateHandle(
+        (el, { popup: selector, dialog, trigger: surface }) => {
+            const doc = el.ownerDocument;
+            const box = el.getBoundingClientRect();
+            const hit = () => doc.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            const popup = hit()?.closest(selector);
+            if (!popup || el.contains(hit())) return null;
+            const input = el.querySelector('input:not([disabled]),[tabindex="0"]') || el;
+            input.focus({ preventScroll: true });
+            if (!popup.contains(hit())) return null;
+            // A real outside click closes portal-based trees. Escape can dismiss the entire drawer.
+            const form = el.closest(dialog || 'dialog,[role=dialog]') || el.closest('form');
+            const titles =
+                form?.querySelectorAll(
+                    'h1,h2,h3,[role=heading],.ant-drawer-title,.ant-modal-title,.el-dialog__title',
+                ) || [];
+            for (const title of titles) {
+                const rect = title.getBoundingClientRect();
+                const center = doc.elementFromPoint(
+                    rect.x + rect.width / 2,
+                    rect.y + rect.height / 2,
+                );
+                if (
+                    center &&
+                    title.contains(center) &&
+                    !popup.contains(center) &&
+                    !center.closest('button,a,input,label,[role=button],[tabindex="0"],[onclick]')
+                )
+                    return title;
+            }
+            const expanded = [
+                ...doc.querySelectorAll('[role=combobox][aria-expanded=true]'),
+            ].filter((node) => node.getClientRects().length && !el.contains(node));
+            const owners = expanded.filter((node) =>
+                ['aria-controls', 'aria-owns'].some((attr) =>
+                    (node.getAttribute(attr) || '')
+                        .split(/\s+/)
+                        .some((id) => id && popup.contains(doc.getElementById(id))),
+                ),
+            );
+            if (owners.length === 1) return owners[0].closest(surface) || owners[0];
+            const visiblePopups = [...doc.querySelectorAll(selector)].filter(
+                (node) =>
+                    node.getClientRects().length && getComputedStyle(node).visibility === 'visible',
+            );
+            return visiblePopups.length === 1 && expanded.length === 1
+                ? expanded[0].closest(surface) || expanded[0]
+                : null;
+        },
+        markup,
+    );
+    try {
+        const target = dismissTarget.asElement();
+        if (target) await target.click();
+    } finally {
+        await dismissTarget.dispose();
+    }
     await trigger.click();
 }
 
@@ -199,4 +246,47 @@ export function recordedSelectSearch(scope, page, name, markup) {
     const placeholder = scope.getByPlaceholder(name, { exact: true });
     const inField = recordedFormItem(scope, page, name, markup).locator(markup.searchInput);
     return inputs.and(named.or(placeholder).or(inField)).filter({ visible: true });
+}
+
+// Shared by the Excel engine and generated standalone recordings.
+export async function replayFormChoice(page, scope, markup, operation, name, value) {
+    const item = recordedFormItem(scope, page, name, markup);
+    if (operation === 'removeTag') {
+        const tags = item.locator('.ant-select-selection__choice,.ant-select-selection-item');
+        const label = page.getByText(value, { exact: true });
+        const tag = tags.filter({ has: label }).filter({ visible: true });
+        await tag
+            .locator('.ant-select-selection__choice__remove,.ant-select-selection-item-remove')
+            .click();
+        await tag.waitFor({ state: 'hidden' });
+        return;
+    }
+    if (operation === 'closeSelect') {
+        const trigger = recordedSelectTrigger(scope, page, name, markup);
+        const expanded = trigger.locator('xpath=descendant-or-self::*[@aria-expanded="true"]');
+        await trigger.waitFor({ state: 'visible' });
+        if (!(await expanded.count())) return;
+        const title = scope
+            .locator('.ant-drawer-title,.ant-modal-title,.el-dialog__title')
+            .filter({ visible: true });
+        if ((await title.count()) === 1) await title.click();
+        else await trigger.click();
+        await expanded.waitFor({ state: 'hidden' });
+        return;
+    }
+    const input = item.locator('input:visible');
+    if ((await input.getAttribute('type')) === 'date') {
+        await input.fill(value);
+        await input.press('Tab');
+    } else {
+        await input.click();
+        const panel = page.locator('.ant-calendar,.ant-picker-dropdown').filter({ visible: true });
+        await panel.waitFor({ state: 'visible' });
+        const editor = panel.locator('input.ant-calendar-input:visible');
+        const field = (await editor.count()) === 1 ? editor : input;
+        await field.fill(value);
+        await field.press('Enter');
+        await panel.waitFor({ state: 'hidden' });
+    }
+    if ((await input.inputValue()) !== value) throw Error('日期选择未生效：' + name);
 }

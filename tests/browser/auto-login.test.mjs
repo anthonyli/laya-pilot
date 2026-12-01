@@ -293,3 +293,84 @@ test(
         await checkArtifacts(root, [original, rotated]);
     },
 );
+
+test(
+    'load-test replays one recorded workbook with isolated accounts and a bounded phase',
+    { timeout: 90000 },
+    async (t) => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'laya-load-'));
+        t.after(() => fs.rm(root, { recursive: true, force: true }));
+        const accounts = new Map([
+            ['one', randomUUID()],
+            ['two', randomUUID()],
+        ]);
+        const site = await startSite(t, accounts);
+        const authRoot = path.join(root, 'private');
+        const recorded = await recordLogin(site, authRoot, 'one', accounts.get('one'));
+        await recordLogin(site, authRoot, 'two', accounts.get('two'));
+        await workbookReplay(root, site.url, recorded, [...accounts.values()]);
+        const cwd = path.join(root, 'workspace');
+        site.visits.length = 0;
+        const plan = {
+            role: 'operator',
+            accounts: [...accounts.keys()],
+            concurrency: 2,
+            case: 'REC-002',
+            excel: 'area.xlsx',
+            url: new URL('/app', site.url).href,
+            python,
+            slaSeconds: 5,
+            steps: { 1: { thinkSeconds: 0.05 } },
+            phases: [
+                { name: 'count', rounds: 20 },
+                { name: 'rate', durationSeconds: 4, perHour: 1800 },
+            ],
+        };
+        await fs.writeFile(path.join(cwd, 'plan.json'), JSON.stringify(plan));
+        try {
+            await exec(
+                process.execPath,
+                [
+                    path.join(project, 'bin/fa.mjs'),
+                    'load-test',
+                    '--plan',
+                    'plan.json',
+                    '--out',
+                    'load',
+                ],
+                {
+                    cwd,
+                    env: { ...process.env, LAYA_HOME: authRoot, LAYA_DESKTOP_AUTH_ROOT: authRoot },
+                    timeout: 75000,
+                },
+            );
+        } catch (error) {
+            const raw = JSON.parse(
+                await fs.readFile(path.join(cwd, 'load', 'load-results.json')).catch(() => '{}'),
+            );
+            throw Error(JSON.stringify(raw.phases?.map((p) => p.rounds[0])) + ' ' + error.stderr);
+        }
+        const result = JSON.parse(await fs.readFile(path.join(cwd, 'load', 'load-results.json')));
+        assert.deepEqual(
+            result.phases.map((p) => p.rounds.length),
+            [20, 2],
+        );
+        assert.ok(result.phases.every((p) => p.rounds.every((r) => r.ok && r.steps.length)));
+        assert.equal(result.phases[1].measurementMs, 4000);
+        const report = JSON.parse(await fs.readFile(path.join(cwd, 'load/results.json')));
+        assert.equal(report.verdict, '通过');
+        assert.equal(report.summary[0].peakOnline, 2);
+        assert.equal(report.summary[0].steps[0].success, 20);
+        const html = await fs.readFile(path.join(cwd, 'load/index.html'), 'utf8');
+        assert.match(html, /步骤响应/);
+        assert.match(html, /results.xlsx/);
+        const book = await exec(python, [
+            '-c',
+            "from openpyxl import load_workbook; import sys; print(','.join(load_workbook(sys.argv[1],read_only=True).sheetnames))",
+            path.join(cwd, 'load/results.xlsx'),
+        ]);
+        assert.equal(book.stdout.trim(), '业务负载,步骤响应,执行明细');
+        assert.deepEqual(site.visits.sort(), Array(11).fill('one').concat(Array(11).fill('two')));
+        await checkArtifacts(cwd, [...accounts.values()]);
+    },
+);

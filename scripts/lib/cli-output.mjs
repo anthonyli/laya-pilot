@@ -32,6 +32,7 @@ function rows(entries, highlight = false) {
 const recordingRows = [
     ['setup --recording', 'Install the test browser'],
     ['record URL', 'Save your actions as a test'],
+    ['load-test --plan FILE', 'Run a multi-account browser load test'],
     ['replay FILE', 'Run a saved test'],
     ['report', 'Open the latest HTML report'],
 ];
@@ -70,10 +71,13 @@ export function printRunHelp(version) {
                     '--out DIR               Save results to a new directory',
                     '--decision-strategy model-first|fallback|off   Excel replay control selection',
                     '--provider local        Use the installed local model',
+                    '--fresh-session        Start logged out and execute the recorded steps',
                     '--manual-login         Sign in in a visible browser',
                     '--ui-adapter FILE      Load project UI selectors for Excel replay',
                     '--module-routes FILE   Load fallback menu URLs from moduleRoutes in JSON',
                     '--allow-write          Allow authorized write operations',
+                    '--random-dropdown true|false   Vary recorded dropdown choices (default true)',
+                    '--random-text true|false       Vary literal text in recorded create forms (default false)',
                     '--replay-menus         Verify menu clicks even when a business entry URL is available',
                 ],
             ],

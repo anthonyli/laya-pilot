@@ -54,6 +54,8 @@ export function readCreateState(adapters) {
         const name = normalize(label)
             .replace(/^\*\s*|\s*[:：*]$/g, '')
             .toLowerCase();
+        if (/^login account$/.test(name)) return 'id';
+        if (/^username(?:\s*\/\s*login account)?$/.test(name)) return 'name';
         if (/^(?:(?:[\w-]+\s+)*(?:name|title)|名称|.+名称|订单名|指标名)$/.test(name))
             return 'name';
         if (
@@ -157,7 +159,7 @@ export function readCreateState(adapters) {
                 for (const part of pieces) {
                     if (!part) continue;
                     const code = part.match(
-                        /^(?:Identification|ID|Identifier|标识|编号)\s*[:：]\s*(.+)$/i,
+                        /^(?:Identification|ID|Identifier|Login Account|标识|编号)\s*[:：]\s*(.+)$/i,
                     );
                     if (code) values.id.push(normalize(code[1]));
                     else values[key].push(part);
@@ -394,7 +396,7 @@ export async function clickCreatedRowIcon(page, record, icon, timeout = 5000) {
         .filter({ visible: true });
     const value = record.identity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const identityText = new RegExp(
-        '^(?:(?:Identification|ID|Identifier|标识|编号)\\s*[:：]\\s*)?' + value + '$',
+        '^(?:(?:Identification|ID|Identifier|Login Account|标识|编号)\\s*[:：]\\s*)?' + value + '$',
         'i',
     );
     const primary = rows.filter({ has: page.getByText(identityText) });

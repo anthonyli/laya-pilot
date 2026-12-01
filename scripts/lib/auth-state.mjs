@@ -246,6 +246,7 @@ export function pageRoute(address) {
 }
 
 export async function ensureAuthentication(page, config, readSecret, chooseTarget, restored) {
+    if (config.freshSession) return 'not-required';
     const { awaitReplayLogin, hasReplayLogin } = await import('./interactive-replay.mjs');
     if (hasReplayLogin(page)) {
         if (config.authenticated || (await awaitReplayLogin(page, true))) return 'interactive';
