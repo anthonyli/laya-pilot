@@ -93,7 +93,7 @@ function reportTables(result, summary) {
         {
             title: '业务负载',
             header: [
-                '角色',
+                '账号分组',
                 '业务功能',
                 '阶段',
                 '开始时间',
@@ -137,7 +137,7 @@ function reportTables(result, summary) {
         {
             title: '步骤响应',
             header: [
-                '角色',
+                '账号分组',
                 '业务功能',
                 '阶段',
                 '步骤',
