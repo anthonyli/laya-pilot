@@ -756,6 +756,20 @@ export async function finalizeRun(out, cwd = process.cwd(), options) {
         path.join(out, RUN_FILES.index),
         renderIndex(view, assessment, files, hasTrace),
     );
+    publishLatestReport(out, cwd, {
+        verdict: assessment.verdict.text,
+        passed: assessment.passed,
+        failed: assessment.failed,
+        blocked: assessment.blocked,
+        total: assessment.total,
+        flaky: assessment.flaky,
+        skipped: assessment.skipped,
+    });
+    console.log(`REPORT ${path.join(out, RUN_FILES.index)}`);
+    return { view, assessment };
+}
+
+export function publishLatestReport(out, cwd, counts) {
     const latest = path.join(projectRunsDirectory(cwd), LATEST_RUN);
     const directory = path.resolve(out);
     const relative = path.relative(cwd, directory);
@@ -765,19 +779,11 @@ export async function finalizeRun(out, cwd = process.cwd(), options) {
             version: 2,
             directory: pointer,
             index: path.join(pointer, RUN_FILES.index),
-            verdict: assessment.verdict.text,
-            passed: assessment.passed,
-            failed: assessment.failed,
-            blocked: assessment.blocked,
-            total: assessment.total,
-            flaky: assessment.flaky,
-            skipped: assessment.skipped,
+            ...counts,
         });
     } catch (error) {
         console.warn(`Could not update latest report (${error.code || error.message}): ${latest}`);
     }
-    console.log(`REPORT ${path.join(out, RUN_FILES.index)}`);
-    return { view, assessment };
 }
 
 /** results.xlsx for ordinary Excel runs: one row per case and one per step/expectation. */
@@ -827,6 +833,10 @@ export async function writeCaseWorkbook(out, summary, python) {
             ),
         },
     ];
+    await writeReportSheets(out, sheets, python);
+}
+
+export async function writeReportSheets(out, sheets, python) {
     const script = fileURLToPath(new URL('./run_report_excel.py', import.meta.url));
     await new Promise((resolve, reject) => {
         const child = spawn(python, [script, path.join(out, RUN_FILES.workbook)], {

@@ -357,6 +357,19 @@ test(
         );
         assert.ok(result.phases.every((p) => p.rounds.every((r) => r.ok && r.steps.length)));
         assert.equal(result.phases[1].measurementMs, 4000);
+        const report = JSON.parse(await fs.readFile(path.join(cwd, 'load/results.json')));
+        assert.equal(report.verdict, '通过');
+        assert.equal(report.summary[0].peakOnline, 2);
+        assert.equal(report.summary[0].steps[0].success, 20);
+        const html = await fs.readFile(path.join(cwd, 'load/index.html'), 'utf8');
+        assert.match(html, /步骤响应/);
+        assert.match(html, /results.xlsx/);
+        const book = await exec(python, [
+            '-c',
+            "from openpyxl import load_workbook; import sys; print(','.join(load_workbook(sys.argv[1],read_only=True).sheetnames))",
+            path.join(cwd, 'load/results.xlsx'),
+        ]);
+        assert.equal(book.stdout.trim(), '业务负载,步骤响应,执行明细');
         assert.deepEqual(site.visits.sort(), Array(11).fill('one').concat(Array(11).fill('two')));
         await checkArtifacts(cwd, [...accounts.values()]);
     },

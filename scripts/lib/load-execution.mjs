@@ -22,7 +22,8 @@ import { ensureAuthentication, loadAuthState, restoreSessionStorage } from './au
 import { findRecordingAuth } from './recording-auth.mjs';
 import { loadLoginCredentials } from './credentials.mjs';
 import { schedulePhase, validateLoadPlan } from './load-plan.mjs';
-import { lines } from './language.mjs';
+import { writeLoadReport } from './load-report.mjs';
+import { lines, parseData } from './language.mjs';
 
 async function readCase(plan, config, model) {
     const file = path.resolve(plan.excel);
@@ -46,7 +47,7 @@ async function readCase(plan, config, model) {
     let login = false;
     if (format === 'structured') enforceReplayPolicy({ cases: [item] }, config);
     else {
-        const scene = JSON.parse(item.data || '{}').recordedScene;
+        const scene = parseData(item.data).recordedScene;
         const legacy = legacyLoginSetup(item);
         if (legacy && !legacy.setupOnly) throw Error('请把登录与业务操作拆成独立用例后再并发执行');
         login = scene?.kind === 'login' || Boolean(legacy?.setupOnly);
@@ -161,11 +162,19 @@ export async function runLoad(
             channel: plan.browserChannel || process.env.BROWSER_CHANNEL || undefined,
         });
         const sessions = new Map();
+        let online = [];
+        const trackOnline = () =>
+            online.push({
+                at: Date.now(),
+                count: [...sessions.values()].filter((s) => s.verified).length,
+            });
+
         async function connect(account, lane) {
             const previous = sessions.get(lane);
             if (!login && previous?.account === account) return previous;
             if (previous) {
                 sessions.delete(lane);
+                trackOnline();
                 await previous.context.close();
             }
             const managed = login ? null : await findRecordingAuth(authRoot, plan.url, account);
@@ -214,6 +223,8 @@ export async function runLoad(
                         Boolean(saved),
                     );
                     if (status === 'not-required') throw Error('未能验证该账号已登录');
+                    session.verified = true;
+                    trackOnline();
                 };
                 if (!login) {
                     const page = await context.newPage();
@@ -224,6 +235,7 @@ export async function runLoad(
                     }
                 }
                 sessions.set(lane, session);
+                trackOnline();
                 return session;
             } catch (error) {
                 await context.close().catch(() => {});
@@ -244,6 +256,8 @@ export async function runLoad(
                         }
                     }),
                 );
+            online = [];
+            trackOnline();
             const phaseResult = await schedulePhase(
                 plan,
                 phase,
@@ -291,7 +305,7 @@ export async function runLoad(
                             [result] = await workflow.replay({ cases: [item] });
                         } else {
                             const engine = new Engine(page, model, settings, session.diagnostics);
-                            const scene = JSON.parse(item.data || '{}').recordedScene;
+                            const scene = parseData(item.data).recordedScene;
                             result = await engine.runCase(
                                 { ...item, url: scene?.url || item.url || plan.url },
                                 { useRecordedStepCount: Boolean(scene?.kind) },
@@ -321,9 +335,7 @@ export async function runLoad(
                 },
                 { signal, progress },
             );
-            phaseResult.verifiedAccounts = [
-                ...new Set([...sessions.values()].map((s) => s.account)),
-            ];
+            phaseResult.online = online;
             results.phases.push(phaseResult);
             await fs.writeFile(path.join(out, 'load-results.json'), JSON.stringify(results), {
                 mode: 0o600,
@@ -358,12 +370,13 @@ export async function runLoadCommand(args) {
     process.once('SIGTERM', stop);
     try {
         const result = await runLoad(plan, out, controller.signal);
-        console.log('压测产物 ' + out);
-        return result.cancelled
-            ? 130
-            : result.phases.every((p) => p.rounds.length && p.rounds.every((r) => r.ok))
-              ? 0
-              : 1;
+        const passed = await writeLoadReport(
+            out,
+            result,
+            plan.python || process.env.LAYA_PYTHON || venvPython,
+        );
+        console.log('压测报告 ' + path.join(out, 'index.html'));
+        return result.cancelled ? 130 : passed ? 0 : 1;
     } finally {
         process.off('SIGINT', stop);
         process.off('SIGTERM', stop);
