@@ -19,7 +19,7 @@ const reportLogo = readFileSync(new URL('../../assets/falcon-96.png', import.met
 
 const PASS = new Set(['通过', '已验证', '已完成', '预期失败', 'passed', 'expected']);
 const FAIL = new Set(['失败', '未生成', 'failed', 'unexpected', 'timedOut']);
-const UNVERIFIED = new Set(['未验证', '待补证']);
+const UNVERIFIED = new Set(['未验证', '待补证', '部分验证']);
 const NEUTRAL = new Set(['不适用', '未选择', '跳过', 'skipped']);
 const PASSWORD_CHANGE_REPORT = '账号改密';
 
@@ -55,6 +55,7 @@ function fromOrdinary(summary) {
         title: r.title,
         location: r.sheet ? `${r.sheet} 第${r.row}行` : '',
         status: r.status,
+        stepsCompleted: r.stepsCompleted,
         reason: r.reason,
         category: r.category,
         passwordChangeConfirmed: r.passwordChangeConfirmed === true,
@@ -284,6 +285,18 @@ function passwordChangeProblems(cases) {
     }));
 }
 
+function onlyApiCheckPending(item) {
+    const { assertions, checks } = item;
+    return (
+        item.stepsCompleted === true &&
+        checks.some((c) => c.kind === 'api' && c.status === '未验证') &&
+        assertions.some((a) => a.status === '通过' && !checks.some((c) => c.text === a.text)) &&
+        [...checks, ...assertions].every(
+            (a) => a.status === '通过' || (a.kind === 'api' && a.status === '未验证'),
+        )
+    );
+}
+
 /** Reliability signals: what a reader must know before trusting the result. */
 export function assess(view, { interrupted = false } = {}) {
     const { cases } = view;
@@ -297,6 +310,7 @@ export function assess(view, { interrupted = false } = {}) {
     const skipped = count(cases, (c) => c.status === '跳过' || c.status === 'skipped');
     const allSkipped = skipped > 0 && skipped === cases.length;
     const unverifiedCases = tally('unverified');
+    const partial = cases.filter((c) => c.status === '部分验证');
     const assertions = cases.flatMap((c) => c.assertions);
     const unverified = count(assertions, (a) => outcome(a.status) === 'unverified');
     const checks = cases.flatMap((c) => c.checks);
@@ -359,7 +373,14 @@ export function assess(view, { interrupted = false } = {}) {
         )
     )
         verdict = { level: 'warn', text: '录制步骤待复核' };
-    else if (signals.some((s) => s.level === 'warn'))
+    else if (partial.length && partial.length + passed === cases.length) {
+        const apiOnly = !failedChecks && !problems && partial.every(onlyApiCheckPending);
+        verdict = {
+            level: 'warn',
+            kind: 'partial',
+            text: apiOnly ? '页面验证通过，接口待复核' : '部分验证，需复核',
+        };
+    } else if (signals.some((s) => s.level === 'warn'))
         verdict = { level: 'warn', text: '通过，但需要复核' };
     else verdict = { level: 'ok', text: '通过，证据完整' };
     if (!signals.length && verdict.level === 'ok')
@@ -373,6 +394,7 @@ export function assess(view, { interrupted = false } = {}) {
         verdict,
         signals,
         passed,
+        partial: partial.length,
         failed,
         blocked,
         flaky,
@@ -663,7 +685,7 @@ export function renderIndex(view, assessment, files, hasTrace = false) {
 <p class="meta">${escape(view.kind)}${view.source ? ' · ' + escape(view.source) : ''}${view.decisionStrategy ? ' · 决策策略：' + escape({ 'model-first': '模型优先', fallback: '按需兜底', off: '关闭模型' }[view.decisionStrategy] || view.decisionStrategy) : ''}${view.provider && view.decisionStrategy !== 'off' ? ' · 模型：' + escape(view.provider) : ''}</p>
 <div class="overview"><section class="verdict ${verdict.level}"><h2>${escape(verdict.text)}</h2>
 <ul class="signals">${signalMarkup}</ul></section>
-<div class="stats">${accountReport && !Number.isFinite(view.durationMs) ? '' : stat('运行总耗时', duration(view.durationMs), '')}${stat(accountReport ? '账号' : '用例', assessment.total, '')}${stat('通过', assessment.passed, 'pass')}${stat('失败', assessment.failed, 'fail')}${assessment.flaky ? stat('不稳定', assessment.flaky, 'blocked') : ''}${assessment.skipped ? stat('跳过', assessment.skipped, '') : ''}${stat('阻断/未完成', assessment.blocked, 'blocked')}${accountReport ? '' : stat('未验证预期', assessment.unverified, 'unverified')}</div></div>
+<div class="stats">${accountReport && !Number.isFinite(view.durationMs) ? '' : stat('运行总耗时', duration(view.durationMs), '')}${stat(accountReport ? '账号' : '用例', assessment.total, '')}${stat('通过', assessment.passed, 'pass')}${stat('失败', assessment.failed, 'fail')}${assessment.partial ? stat('部分验证', assessment.partial, 'unverified') : ''}${assessment.flaky ? stat('不稳定', assessment.flaky, 'blocked') : ''}${assessment.skipped ? stat('跳过', assessment.skipped, '') : ''}${stat('阻断/未完成', assessment.blocked, 'blocked')}${accountReport ? '' : stat('未验证预期', assessment.unverified, 'unverified')}</div></div>
 ${view.error?.screenshot && !view.cases.some((c) => c.screenshot === view.error.screenshot) ? `<section class="run-evidence final"><h3>运行失败时的页面</h3>${screenshotButton(view.error.screenshot, '运行失败时的页面')}</section>` : ''}
 ${view.externalReport ? `<p>Playwright 原始报告：<a href="${href(view.externalReport)}">${escape(view.externalReport)}</a></p>` : ''}
 <h2 class="section-title">${accountReport ? '账号结果' : '用例'}</h2>

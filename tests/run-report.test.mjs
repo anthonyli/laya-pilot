@@ -46,6 +46,7 @@ test('reliability verdict separates failures, gaps and clean passes', () => {
         ...more,
     });
     assert.equal(outcome('已验证'), 'pass');
+    assert.equal(outcome('部分验证'), 'unverified');
     assert.equal(outcome('未执行（依赖阻断）'), 'blocked');
 
     const clean = assess(view([item('通过')], { modelCalls: 3 }));
@@ -57,6 +58,11 @@ test('reliability verdict separates failures, gaps and clean passes', () => {
     assert.equal(gaps.verdict.level, 'warn');
     assert.ok(gaps.signals.some((s) => /未验证/.test(s.text)));
     assert.ok(gaps.signals.some((s) => /接口错误/.test(s.text)));
+
+    const partial = assess(view([item('通过'), item('部分验证')]));
+    assert.equal(partial.partial, 1);
+    assert.equal(partial.blocked, 0);
+    assert.equal(partial.verdict.text, '部分验证，需复核');
 
     assert.equal(assess(view([item('跳过（未完成）'), item('阻断')])).verdict.text, '未完成');
     assert.equal(assess(view([item('通过'), item('阻断')])).verdict.text, '通过，但需要复核');
