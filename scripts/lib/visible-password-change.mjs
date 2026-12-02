@@ -141,7 +141,7 @@ export class VisiblePasswordChange {
         const { login, change } = this.scenario;
         if (new URL(page.url()).origin !== this.origin) throw Error('密码输入页面不属于当前项目。');
         if (login?.field.step === step) {
-            await waitForRecordedPassword(page, spec.position, spec.count, 'current', this.origin, undefined, this.config.user);
+            await waitForRecordedPassword(page, spec.position, spec.count, 'current', this.origin, undefined, this.config.replayLoginUser || this.config.user);
             this.interactiveLogin = true;
             return;
         }

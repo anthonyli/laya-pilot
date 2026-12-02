@@ -234,6 +234,14 @@ export function describe(step) {
             range: [Number(m[3]), Number(m[4])],
             ...(m[1] && { scope: 'dialog' }),
         };
+    if ((m = step.match(/^在(弹窗的)?「([^」]+)」下拉框中选择「([^」]+)」$/)))
+        return {
+            verb: 'select',
+            locator: 'nativeSelect',
+            target: m[2],
+            value: m[3],
+            ...(m[1] && { scope: 'dialog' }),
+        };
     if ((m = step.match(/^在(弹窗的)?「([^」]+)」字段下拉框中点击「([^」]+)」选项$/)))
         return {
             verb: 'click',

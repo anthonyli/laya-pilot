@@ -3,7 +3,8 @@ import { describe, lines, parseData } from './language.mjs';
 import { variableRecordedTextSteps } from './recording-cases.mjs';
 
 const privateField =
-    /密码|口令|账号|帳號|用户名|验证码|密钥|令牌|password|passcode|secret|token|credential|otp|one.time|api.?key|username|login.?account/i;
+    /密码|口令|验证码|密钥|令牌|password|passcode|secret|token|credential|otp|one.time|api.?key/i;
+const identityField = /账号|帳號|账户|用户名|username|login.?account/i;
 
 // Work from the recorded instruction, before variables expand. Only the value of a
 // known form control is editable. Never interpret operator input as another step.
@@ -34,11 +35,12 @@ function fieldsFor(row, options) {
         if (!text && !dropdown && !spec.range) continue;
         const label = spec.field || spec.target;
         if (!label || privateField.test(label)) continue;
+        if (identityField.test(label) && data.recordedScene?.kind !== 'create') continue;
         const literal = step.match(/「([^」]*)」(?:选项)?$/)?.[1] ?? '';
         const param = /^\$\{([^}]+)\}$/.exec(literal)?.[1];
         if (
             literal.includes('${') &&
-            (!param || privateField.test(param) || ['runId', 'runKey'].includes(param))
+            (!param || privateField.test(param) || (identityField.test(param) && data.recordedScene?.kind !== 'create') || ['runId', 'runKey'].includes(param))
         )
             continue;
         if (

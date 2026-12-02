@@ -335,6 +335,17 @@ test('first-login replay binds the selected account and asks the operator only f
     assert.deepEqual(requests, [
         { nouveau: 'once-provided-replacement', copie: 'once-provided-replacement' },
     ]);
+
+    const changed = await browser.newPage();
+    const second = run(changed, row, {freshSession:true, authenticated:false, replayLoginUser:'selected-test-member'});
+    const confirm = changed.getByRole('button', {name:'已填写，继续'});
+    await confirm.waitFor({timeout:6000});
+    await changed.getByPlaceholder('Numéro de membre').fill('other-test-member');
+    await changed.locator('#sign input[type=password]').fill('local-fixture-initial');
+    await confirm.click();
+    assert.match((await second).reason, /账号/);
+    assert.equal(requests.length, 1);
+
 });
 
 test('a supplied replacement for an unverified profile session blocks before prompting or retrieving it', async (t) => {

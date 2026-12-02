@@ -1394,6 +1394,11 @@ export class Engine {
         const verb = spec.verb;
         let control;
         let action = verb;
+        if (verb === 'click' && this.passwordChange?.scenario.login?.submit.step === this.stepNumber) {
+            const login = this.passwordChange.loginInput;
+            if (!login || (await login.locator.count()) !== 1 || (await login.locator.inputValue()) !== login.value)
+                throw new Halt('登录账号已变化', '页面上的账号与本次回放不一致，请重新确认账号。');
+        }
         if (verb === 'click' && this.passwordChange?.scenario.change.submit.step === this.stepNumber) {
             const button = await this.passwordChange.submitButton(this.page);
             try {
@@ -1631,6 +1636,8 @@ export class Engine {
                     },
                 );
                 spec.value = result.value;
+                if (this.passwordChange?.scenario.login?.account.step === this.stepNumber)
+                    this.passwordChange.loginInput = { locator: found.locator, value: result.value };
                 if (result.source === 'dynamic-fill')
                     this.events.push({
                         phase: this.phase,
