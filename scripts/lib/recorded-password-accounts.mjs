@@ -51,8 +51,8 @@ function passwordStepMessage(scenario, step) {
     if (step === scenario.login?.account.step) return '填写本轮登录账号';
     if (step === scenario.login?.field.step || scenario.change.fields.some(f => f.step === step && f.role === 'current'))
         return '请到此账号的浏览器窗口输入当前密码，再点「已填写，继续」（限时 5 分钟）';
-    if (scenario.change.fields.some(f => f.step === step && f.role === 'new'))
-        return '请到此账号的浏览器窗口确认新密码，再点「已填写，继续」（限时 5 分钟）';
+    if (scenario.change.fields.some(f => f.step === step && f.role === 'confirm'))
+        return '请核对该账号窗口中的两次新密码，再点「确认提交」（限时 5 分钟）';
     if (step === scenario.login?.submit.step) return '提交登录';
     if (step === scenario.change.submit.step) return '提交改密';
     return '回放录制步骤';

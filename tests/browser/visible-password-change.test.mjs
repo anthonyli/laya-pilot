@@ -407,11 +407,13 @@ test('the selected recording runs once in each isolated account window and repor
         assert.match(live.reason, /当前密码.*已填写，继续/);
         await page.locator('#login input[type=password]').fill('local-test-only');
         await confirm.click();
-        await page.locator('[name=next]').waitFor();
-        await confirm.waitFor();
+        const submit = page.getByRole('button', {name:'确认提交'});
+        await submit.waitFor();
         assert.equal(await page.locator('[name=next]').inputValue(),newPassword);
+        assert.equal(await page.locator('[name=repeat]').inputValue(),newPassword);
+        assert.ok(!requests.some(request => request.member === account));
         if (account === 'beta') await page.getByRole('button',{name:'取消回放'}).click();
-        else await confirm.click();
+        else await submit.click();
     }));
     const result = await running;
     assert.equal(result.results[0].status,'通过', result.results[0].reason);

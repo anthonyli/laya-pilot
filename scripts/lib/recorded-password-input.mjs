@@ -87,10 +87,13 @@ export async function waitForRecordedPassword(page, position, count, purpose, or
                     ':host{position:fixed;inset:auto 12px 12px auto;z-index:2147483647;background:#192536;color:white;padding:12px;border-radius:8px;font:14px system-ui} button{margin-inline-start:8px;font:inherit}';
                 const hint = document.createElement('span');
                 hint.setAttribute('role', 'status');
-                hint.textContent = (account ? '账号 ' + account + ' · ' : '') + (target && label === '新密码' && field.value ? '请确认使用本次新密码。' : '请在页面第 ' + position + ' 个密码框中输入' + label + '。');
+                const confirmSubmission = Boolean(target && label === '确认密码');
+                hint.textContent = (account ? '账号 ' + account + ' · ' : '') + (confirmSubmission
+                    ? '已填写新密码和确认密码，请核对后提交。'
+                    : '请在页面第 ' + position + ' 个密码框中输入' + label + '。');
                 const done = document.createElement('button');
                 done.type = 'button';
-                done.textContent = '已填写，继续';
+                done.textContent = confirmSubmission ? '确认提交' : '已填写，继续';
                 const cancel = document.createElement('button');
                 cancel.type = 'button';
                 cancel.textContent = '取消回放';

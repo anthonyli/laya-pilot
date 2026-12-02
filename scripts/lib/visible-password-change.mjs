@@ -104,12 +104,13 @@ async function bindChangeForm(page, scenario, origin) {
                         if (!byRole.new.value) throw Error('新密码框为空，请核对表单。');
                         set(byRole.confirm, byRole.new.value);
                     },
-                    checkSubmit(element) {
+                    checkSubmit(element, expected) {
                         validate();
                         if (
                             element !== button ||
                             !byRole.new.value ||
-                            byRole.new.value !== byRole.confirm.value
+                            byRole.new.value !== byRole.confirm.value ||
+                            (expected !== undefined && byRole.new.value !== expected)
                         )
                             throw Error('改密提交控件或两次密码输入已变化，请核对表单。');
                     },
@@ -157,21 +158,18 @@ export class VisiblePasswordChange {
         if (field.role === 'confirm') {
             if (!this.newEntered) throw Error('尚未填写本次回放的新密码。');
             await this.form.evaluate((form) => form.confirm());
+            if (this.config.confirmedNewPassword) {
+                const target = await this.form.evaluateHandle((form) => form.field('confirm'));
+                try {
+                    await waitForRecordedPassword(page, field.position, field.count, 'confirm', this.origin, target, this.config.user);
+                } finally {
+                    await target.dispose();
+                }
+            }
             return;
         }
         if (field.role === 'new' && this.config.confirmedNewPassword) {
-            const secret = this.config.confirmedNewPassword;
-            await this.form.evaluate((form, value) => form.fill('new', value), secret);
-            const target = await this.form.evaluateHandle((form) => form.field('new'));
-            try {
-                await waitForRecordedPassword(page, field.position, field.count, 'new', this.origin, target, this.config.user);
-                await this.form.evaluate((form, value) => {
-                    form.validate();
-                    if (form.field('new').value !== value) throw Error('新密码已变化，请重新开始回放。');
-                }, secret);
-            } finally {
-                await target.dispose();
-            }
+            await this.form.evaluate((form, value) => form.fill('new', value), this.config.confirmedNewPassword);
             this.newEntered = true;
             return;
         }
@@ -225,7 +223,10 @@ export class VisiblePasswordChange {
         if ((await locator.count()) !== 1) throw Error('改密提交按钮无法唯一定位。');
         const button = await locator.elementHandle();
         try {
-            await this.form.evaluate((form, el) => form.checkSubmit(el), button);
+            await this.form.evaluate(
+                (form, { button, expected }) => form.checkSubmit(button, expected),
+                { button, expected: this.config.confirmedNewPassword },
+            );
             return button;
         } catch (error) {
             await button?.dispose();
