@@ -17,9 +17,11 @@ import {
     passwordForm,
     resolvePasswordField,
 } from './recording-password-fields.mjs';
+import { loginFormProbe } from './login-form.mjs';
 import { passwordFormGroups } from './recorded-password-input.mjs';
 import {
     textControlSelector,
+    popupControls,
     watchPasswordVisibility,
     matchRowControl,
 } from './recorded-custom-click.mjs';
@@ -79,6 +81,7 @@ function installRecorder(
         dialogSelector,
         cardTitleSelector,
         textControlSelector,
+        popupControls,
         selectMarkup,
         createUi,
     },
@@ -97,6 +100,7 @@ function installRecorder(
     passwordFormGroups,
     watchPasswordVisibility,
     matchRowControl,
+    hasLoginForm,
 ) {
     if (location.origin !== origin || globalThis[snapshotKey]) return;
     const actionControls =
@@ -440,6 +444,7 @@ function installRecorder(
             .filter((message) => message.text);
         return {
             url: location.href,
+            ...(hasLoginForm() && { loginFormVisible: true }),
             tableCount: tables.length,
             headers: tables.length === 1 ? headers(tables[0]) : [],
             rows,
@@ -1209,6 +1214,38 @@ function installRecorder(
                     emit({ kind: 'click', target: card });
                     return;
                 }
+                const menuItem = path[0].closest(popupControls.item);
+                if (menuItem && getComputedStyle(menuItem).cursor === 'pointer') {
+                    const name = visibleText(menuItem);
+                    if (
+                        name &&
+                        name.length < 180 &&
+                        visibleElements(document, popupControls.item).filter(
+                            (el) => visibleText(el) === name,
+                        ).length === 1
+                    ) {
+                        emit({
+                            kind: 'click',
+                            target: { locator: 'popupItem', role: 'link', name },
+                        });
+                        return;
+                    }
+                }
+                for (const [graphic, selector] of Object.entries(popupControls)) {
+                    if (graphic === 'item') continue;
+                    const trigger = path[0].closest(selector);
+                    if (
+                        trigger &&
+                        visibleElements(document, selector).length === 1 &&
+                        getComputedStyle(trigger).cursor === 'pointer'
+                    ) {
+                        emit({
+                            kind: 'click',
+                            target: { locator: 'graphicMenu', role: 'button', name: graphic },
+                        });
+                        return;
+                    }
+                }
                 const custom = path[0].closest(textControlSelector);
                 const name = custom && visibleText(custom);
                 // Playwright's exact text locator selects the smallest matching element.
@@ -1951,11 +1988,12 @@ export async function captureRecording({
             dialogSelector: ui.dialog,
             cardTitleSelector: ui.cardTitle,
             textControlSelector,
+            popupControls,
             selectMarkup: selectSelectors(ui),
             createUi: ui,
         };
         const recorderFor = (options) =>
-            `(${installRecorder})(${JSON.stringify(options)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates}, ${passwordSignals}, ${passwordFormGroups}, ${watchPasswordVisibility}, ${matchRowControl})`;
+            `(${installRecorder})(${JSON.stringify(options)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates}, ${passwordSignals}, ${passwordFormGroups}, ${watchPasswordVisibility}, ${matchRowControl}, () => (${loginFormProbe}))`;
         const recorderScript = recorderFor(recorderOptions);
         await page.addInitScript({ content: recorderScript });
         const pages = [];

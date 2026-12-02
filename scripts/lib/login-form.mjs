@@ -58,6 +58,25 @@ export function findReplayLoginInput(input, { origin, accountName, buttonName, r
     return input;
 }
 
+// Both the recorder and the replay assertion use the login field matcher. Only a
+// boolean crosses the browser boundary. No input value is needed for this check.
+export const loginFormProbe = `document.querySelector('input[type=password]') !== null &&
+    Array.from(document.querySelectorAll('input:not([type]),input[type=text],input[type=email],input[type=tel]'))
+    .some(input => (${findReplayLoginInput})(input, {
+        origin: location.origin, accountName: ${loginAccountName}, buttonName: ${loginButtonName}
+    }) === input)`;
+
+export function endedAtLogin(action) {
+    return (
+        action?.kind === 'click' &&
+        /^(?:log\s*out|sign\s*(?:out|off)|退出(?:登录|系统)?|登出|注销(?:登录)?)$/i.test(
+            action.target?.name || '',
+        ) &&
+        !action.before?.loginFormVisible &&
+        action.after?.loginFormVisible
+    );
+}
+
 // Identify the explicit login steps before startup authentication can consume the login page.
 export function recordedLoginCase(row, baseUrl, overrides = {}, selectedCount = 1) {
     if (!row || !URL.canParse(baseUrl)) return null;

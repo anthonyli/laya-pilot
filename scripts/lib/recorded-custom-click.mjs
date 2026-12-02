@@ -1,6 +1,71 @@
 // Keep capture, script replay and workbook replay on the same candidate set.
 export const textControlSelector = '[onclick], [tabindex]:not([tabindex^="-"])';
 
+// Describe a graphical menu by its trigger and graphic, so a different
+// account, initial, or image URL can use the same recording.
+const menuTrigger =
+    ':is([aria-haspopup=menu],[aria-haspopup=true],.ant-dropdown-trigger):not(:disabled,[aria-disabled=true])';
+export const popupControls = {
+    文字图形: menuTrigger + ':has(svg text)',
+    图片: menuTrigger + ':has(img)',
+    item: ':is([role=menu],[popover],.ant-dropdown,.dropdown-menu) a:not([href])',
+};
+
+export function popupItemLocator(scope, name, selector) {
+    const words = name
+        .trim()
+        .split(/\s+/)
+        .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    return scope
+        .locator(selector)
+        .filter({ hasText: new RegExp('^\\s*' + words.join('\\s+') + '\\s*$'), visible: true });
+}
+
+// Move back to the recorded trigger if a hover menu closed while a screenshot
+// was taken. Never retry the actual item click: it may already have taken effect.
+export async function revealPopupItem(item, trigger, timeout) {
+    if (trigger) {
+        await trigger.hover({ timeout });
+        if (!(await item.isVisible())) {
+            try {
+                await item.waitFor({ state: 'visible', timeout: Math.min(timeout, 600) });
+            } catch {
+                await trigger.click({ timeout });
+            }
+        }
+    }
+    await item.waitFor({ state: 'visible', timeout });
+}
+
+export async function clickPopupItem(item, trigger, timeout = 4000) {
+    await revealPopupItem(item, trigger, timeout);
+    try {
+        await item.click({ trial: true, timeout: Math.min(timeout, 700) });
+    } catch (error) {
+        if (!trigger) throw error;
+        await revealPopupItem(item, trigger, timeout);
+        // Some hover popups disappear as soon as the pointer leaves the trigger.
+        // Activate only the exact actionable link currently exposed to a pointer.
+        await item.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+                rect.left + rect.width / 2,
+                rect.top + rect.height / 2,
+            );
+            if (
+                !el.matches('a:not([href])') ||
+                !el.contains(hit) ||
+                el.closest('[inert],[aria-disabled=true],[aria-hidden=true]') ||
+                getComputedStyle(el).cursor !== 'pointer'
+            )
+                throw Error('菜单项当前不可点击。');
+            el.click();
+        });
+        return;
+    }
+    await item.click({ timeout });
+}
+
 // Installed on the observed page. A field-adjacent icon can change password visibility
 // without having an accessible name. Never read the value to verify this action.
 export function watchPasswordVisibility(clicked, isPassword, confirm) {

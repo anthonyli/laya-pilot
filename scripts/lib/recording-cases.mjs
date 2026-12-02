@@ -1,3 +1,4 @@
+import { endedAtLogin } from './login-form.mjs';
 import { describe, isAreaSwitch, lines, recordedReviewPrefix } from './language.mjs';
 import { HEALTH_EXPECTATIONS } from './diagnostics.mjs';
 import { createExpectation, saveConfirmationButton } from './recorded-create.mjs';
@@ -245,6 +246,8 @@ function actionStep(action, row, values, replacements) {
         const label = { text: '文本', 'aria-label': '标签', title: '标题' }[by];
         return [`在${identity}「${value}」的记录中点击${label}为「${name}」的控件`];
     }
+    if (action.target.locator === 'graphicMenu') return [`点击以${name}显示的下拉菜单按钮`];
+    if (action.target.locator === 'popupItem') return [`在展开的菜单中点击「${name}」`];
     if (action.target.locator === 'customText') return [`点击文本为「${name}」的自定义控件`];
     if (action.target.locator === 'labelledButton')
         return [
@@ -1352,6 +1355,7 @@ export function recordedScenarios(
             passwordChange?.entryUrl || workbookUrl(actions[0]?.before?.url, new URL(url).origin);
         if (entryUrl) scene.url = entryUrl;
         const health = caseHealth(actions);
+        const loggedOut = endedAtLogin(actions.at(-1));
         const hasCheckpoint = entries.some(({ step }) => step.startsWith('检查步骤预期：'));
         let destination;
         if (passwordChange) {
@@ -1421,9 +1425,10 @@ export function recordedScenarios(
                 ...health,
                 ...destinationExpectations(destination),
                 ...(saves.size ? [createExpectation] : []),
+                ...(loggedOut ? ['登录表单可见'] : []),
                 ...(hasCheckpoint
                     ? ['录制设置的步骤预期全部满足']
-                    : saves.size || destination
+                    : saves.size || destination || loggedOut
                       ? []
                       : [pendingExpectation]),
             ].join('\n'),
@@ -1763,6 +1768,15 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
             continue;
         }
         segment.push(action);
+        if (endedAtLogin(action)) {
+            add('navigate', segment, actionSteps(segment), ['登录表单可见']);
+            entry = [];
+            entryClickSteps = [];
+            entryUrl = workbookUrl(action.after.url, origin) || entryUrl;
+            entryTab = undefined;
+            lastQuery = undefined;
+            continue;
+        }
         const kind = action.kind === 'click' && !isAreaSwitch(action.target) && writeKind(name);
         if (kind && !intent) intent = { kind, opener: action, at: segment.length - 1 };
         if (intent) {

@@ -413,12 +413,25 @@ async function resumeReplay(page, session, detected) {
 
 // Retain the last potentially mutating operation until the next operation starts.
 // A redirect can arrive after a click resolves and before the next step is dispatched.
-export async function runReplayOperation(page, label, uncertain, work, onConfirmed) {
+export async function runReplayOperation(
+    page,
+    label,
+    uncertain,
+    work,
+    onConfirmed,
+    endsSession = false,
+) {
     const session = sessions.get(page);
     if (!session) return work();
     const action = uncertain ? { label, work, onConfirmed } : undefined;
     for (;;) {
         await awaitReplayLogin(page);
+        if (endsSession) {
+            // A login form is the declared result of this final click. The case
+            // verifies it itself; unexpected redirects on earlier steps still recover.
+            session.last = undefined;
+            return work();
+        }
         const pending = action || session.last;
         session.last = pending;
         const before = authRoute(page.url());

@@ -123,6 +123,10 @@ export function describe(step) {
                 by: { 文本: 'text', 标签: 'aria-label', 标题: 'title' }[rowClick[3]],
             },
         };
+    const graphicMenu = step.match(/^点击以(文字图形|图片)显示的下拉菜单按钮$/);
+    if (graphicMenu) return { verb: 'click', recordedRole: 'graphicMenu', target: graphicMenu[1] };
+    const popupItem = step.match(/^在展开的菜单中点击「([^」]+)」$/);
+    if (popupItem) return { verb: 'click', recordedRole: 'popupItem', target: popupItem[1] };
     const custom = step.match(/^点击文本为「([^」]+)」的自定义控件$/);
     if (custom) return { verb: 'click', recordedRole: 'customText', target: custom[1] };
     const labelled = step.match(/^(在弹窗中)?点击标签为「([^」]+)」的按钮$/);
@@ -479,6 +483,7 @@ export function expectation(text) {
     if (health) return { kind: 'health', category: health[0] };
     if (text === OPTIONAL_API_EXPECTATION) return { kind: 'health', category: 'api' };
     if (text === '录制设置的步骤预期全部满足') return { kind: 'recorded-checkpoints' };
+    if (text === '登录表单可见') return { kind: 'login-form' };
     if (text === '业务结果待补充（录制时未设置预期）') return { kind: 'business-expectation' };
     let m;
     const q = quoted(text);

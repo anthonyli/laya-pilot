@@ -1,4 +1,13 @@
-import { textControlSelector, matchRowControl, findRowControl } from './recorded-custom-click.mjs';
+import { endedAtLogin, loginFormProbe } from './login-form.mjs';
+import {
+    textControlSelector,
+    matchRowControl,
+    findRowControl,
+    popupControls,
+    popupItemLocator,
+    revealPopupItem,
+    clickPopupItem,
+} from './recorded-custom-click.mjs';
 import { replayTabs } from './replay-tabs.mjs';
 import { installClickTasks, trackClickRequests } from './click-requests.mjs';
 import { recordedReviewPrefix, replayData } from './language.mjs';
@@ -74,6 +83,14 @@ function recordedLocator(target, ui, randomOption = false) {
     if (target.rowAmbiguous) return null;
     if (target.locator === 'rowControl')
         return `(await findRowControl(page, ${JSON.stringify(target.rowControl)}, 8000))`;
+    if (
+        target.locator === 'graphicMenu' &&
+        Object.hasOwn(popupControls, target.name) &&
+        target.name !== 'item'
+    )
+        return `${scope}.locator(${JSON.stringify(popupControls[target.name])}).filter({ visible: true })`;
+    if (target.locator === 'popupItem')
+        return `popupItemLocator(${scope}, ${name}, ${JSON.stringify(popupControls.item)})`;
     if (target.locator === 'customText')
         return `${scope}.getByText(${name}, ${exact}).and(${scope}.locator(${JSON.stringify(textControlSelector)})).filter({ visible: true })`;
     if (target.locator === 'labelledButton')
@@ -120,6 +137,12 @@ export function renderRecordingSpec(recording, channel) {
     const statements = ["const { test, expect } = require('playwright/test');"];
     if (recording.actions.some((a) => a.target?.locator === 'rowControl'))
         statements.push(matchRowControl.toString(), findRowControl.toString());
+    if (recording.actions.some((a) => a.target?.locator === 'popupItem'))
+        statements.push(
+            popupItemLocator.toString(),
+            revealPopupItem.toString(),
+            clickPopupItem.toString(),
+        );
     const measured = recording.actions.some((a) => Array.isArray(a.clickRequests));
     if (measured)
         statements.push(
@@ -396,7 +419,17 @@ export function renderRecordingSpec(recording, channel) {
         const arg = action.parameter
             ? `data[${JSON.stringify(action.parameter)}]`
             : (JSON.stringify(argument) ?? '');
-        statements.push(`    await ${target}.${method}(${arg});`);
+        if (action.kind === 'click' && action.target?.locator === 'popupItem') {
+            const previous = recording.actions[index - 1]?.target;
+            const opener =
+                previous?.locator === 'graphicMenu' ? recordedLocator(previous, ui) : 'null';
+            statements.push(`    await clickPopupItem(${target}, ${opener});`);
+        } else statements.push(`    await ${target}.${method}(${arg});`);
+        if (endedAtLogin(action)) {
+            const origin = new URL(action.after.url).origin;
+            const probe = `location.origin === ${JSON.stringify(origin)} && (${loginFormProbe})`;
+            statements.push(`    await page.waitForFunction(${JSON.stringify(probe)});`);
+        }
     }
     if (measured)
         statements.push(

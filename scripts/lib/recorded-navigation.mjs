@@ -36,10 +36,14 @@ export function readNavigationIconClass(clicked, { navigationScope, iconClassSou
 
 export function iconOwner(element) {
     const graphics = 'svg, img, i, [role=img]';
-    const icon =
+    let icon =
         element?.closest(graphics) ||
         element?.querySelector(':scope > :is(svg, img, i, [role=img])');
     if (!icon) return null;
+    // The wrapper glyph and its nested SVG are one icon. Capture and replay
+    // must resolve the same clickable owner from either node.
+    while (icon.parentElement?.matches(graphics) && icon.parentElement.childElementCount === 1)
+        icon = icon.parentElement;
     const button = icon.closest('button, a[href], [role=button], [role=link], [role=menuitem]');
     if (button) return button;
     const wrapper = icon.parentElement;

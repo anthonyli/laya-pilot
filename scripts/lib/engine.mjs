@@ -1,10 +1,17 @@
-import { textControlSelector, findRowControl } from './recorded-custom-click.mjs';
+import {
+    textControlSelector,
+    findRowControl,
+    popupControls,
+    popupItemLocator,
+    revealPopupItem,
+    clickPopupItem,
+} from './recorded-custom-click.mjs';
 import { loadLoginCredentials } from './credentials.mjs';
 import { authRoute } from './recording-auth.mjs';
 import { waitForRecordedPassword } from './recorded-password-input.mjs';
 import { compilePasswordChangeScenario } from './password-change-scenario.mjs';
 import { VisiblePasswordChange } from './visible-password-change.mjs';
-import { loginAccountName, withRecordedLoginForm } from './login-form.mjs';
+import { loginAccountName, withRecordedLoginForm, loginFormProbe } from './login-form.mjs';
 import { replayTabs } from './replay-tabs.mjs';
 import { MissingClickReview, missingClick } from './replay-missing-click.mjs';
 import { selectOptionChoices } from './ui-adapter-select.mjs';
@@ -566,6 +573,17 @@ export class Engine {
                         { ...rowControl, name: actual },
                         timeout,
                     );
+                } else if (recordedRole === 'graphicMenu') {
+                    locator = container.locator(popupControls[name]).filter({ visible: true });
+                    await locator.waitFor({ state: 'visible', timeout });
+                } else if (recordedRole === 'popupItem') {
+                    locator = popupItemLocator(container, actual, popupControls.item);
+                    const previous = describe(this.events.at(-1)?.text || '');
+                    if (previous.recordedRole === 'graphicMenu')
+                        opener = container
+                            .locator(popupControls[previous.target])
+                            .filter({ visible: true });
+                    await revealPopupItem(locator, opener, timeout);
                 } else if (recordedRole === 'customText') {
                     locator = container
                         .getByText(actual, { exact: true })
@@ -751,6 +769,8 @@ export class Engine {
             const opensLink = found.nextLink && (await found.nextLink.count()) === 0;
             if (recordedRole === 'fieldSelect')
                 await clickRecordedSelectTrigger(found.locator, this.selectMarkup);
+            else if (recordedRole === 'popupItem')
+                await clickPopupItem(found.locator, found.opener, this.config.assertTimeout);
             else await found.locator.click();
             this.exactRecord = null;
             // Confirmed controls can proceed as soon as the UI acknowledges the action.
@@ -1082,7 +1102,9 @@ export class Engine {
         }
         if (!changed) {
             if (!recordedEntry) await this.closeOverlay();
-            for (const area of this.dirtyAreas.values()) {
+            for (const { url: editedUrl, area } of this.dirtyAreas.values()) {
+                // The previous click may already have navigated away from the filtered list.
+                if (recordedEntry && editedUrl !== this.page.url()) continue;
                 for (const name of area) await this.showArea(name);
                 const snap = await observe(this.page),
                     resets = snap.controls.filter(
@@ -1218,7 +1240,7 @@ export class Engine {
             throw error;
         }
     }
-    async step(text, nextText = '') {
+    async step(text, nextText = '', endsSession = false) {
         await awaitReplayLogin(this.page);
         const previousSave = this.verifiedCreate;
         this.verifiedCreate = null;
@@ -1283,6 +1305,7 @@ export class Engine {
                         action: 'operator-confirmed',
                         note: '重新登录后由操作者确认上一步已完成。',
                     }),
+                endsSession && spec.verb === 'click',
             );
         }
     }
@@ -1601,7 +1624,8 @@ export class Engine {
                     area = snap.controls
                         .filter((c) => c.role === 'tab' && c.selected)
                         .map((c) => c.name);
-                this.dirtyAreas.set(JSON.stringify(area), area);
+                const url = this.page.url();
+                this.dirtyAreas.set(JSON.stringify([url, area]), { url, area });
             }
             let found;
             const fieldKind =
@@ -1750,6 +1774,22 @@ export class Engine {
         return event;
     }
     async verify(text, destinationUrl) {
+        if (text === '登录表单可见') {
+            const origin = new URL(this.config.url).origin;
+            const check = `location.origin === ${JSON.stringify(origin)} && (${loginFormProbe})`;
+            const passed = await this.page
+                .waitForFunction(check, null, { timeout: this.config.assertTimeout || 4000 })
+                .then(
+                    (handle) => handle.dispose().then(() => true),
+                    () => false,
+                );
+            return {
+                text,
+                kind: 'login-form',
+                status: passed ? '通过' : '失败',
+                reason: passed ? '页面已显示账号、密码及登录按钮。' : '未出现可确认的登录表单。',
+            };
+        }
         if (text === createExpectation) {
             const results = this.events.filter((e) => e.action === 'verify-create');
             const result = results.find((e) => e.status !== '通过') || results.at(-1);
@@ -2338,6 +2378,9 @@ export class Engine {
                     console.log('  用例范围：' + area);
                 }
                 let replaced = 0;
+                const endsAtLogin =
+                    expected.includes('登录表单可见') &&
+                    describe(steps.at(-1) || '').verb === 'click';
                 for (const [index, original] of steps.entries()) {
                     if (index < replaced) continue;
                     let text = original;
@@ -2382,7 +2425,12 @@ export class Engine {
                                 text,
                                 note: '录制没有留下点击目标。此步未执行，后续操作逐步核对页面。',
                             });
-                        } else await this.step(text, steps[index + 1]);
+                        } else
+                            await this.step(
+                                text,
+                                steps[index + 1],
+                                endsAtLogin && index === steps.length - 1,
+                            );
                         await this.config.loadTiming?.ready(this.page, index + 1);
                     } catch (error) {
                         status = '未完成';
@@ -2435,9 +2483,10 @@ export class Engine {
                     const assertionStarted = performance.now();
                     let assertion;
                     try {
-                        assertion = await runReplayOperation(this.page, text, false, () =>
-                            this.verify(text, destinationUrl),
-                        );
+                        const verify = () => this.verify(text, destinationUrl);
+                        assertion = endsAtLogin
+                            ? await verify()
+                            : await runReplayOperation(this.page, text, false, verify);
                     } catch (e) {
                         assertion = {
                             text,
