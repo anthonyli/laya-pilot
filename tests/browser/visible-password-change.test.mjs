@@ -402,6 +402,9 @@ test('the selected recording runs once in each isolated account window and repor
         const confirm = page.getByRole('button', {name:'已填写，继续'});
         await confirm.waitFor();
         const account = await page.getByPlaceholder('Member').inputValue();
+        const live = JSON.parse(await fs.readFile(path.join(out,'results.json'),'utf8')).results.find(row => row.title === account);
+        assert.equal(live.status, '执行中');
+        assert.match(live.reason, /当前密码.*已填写，继续/);
         await page.locator('#login input[type=password]').fill('local-test-only');
         await confirm.click();
         await page.locator('[name=next]').waitFor();

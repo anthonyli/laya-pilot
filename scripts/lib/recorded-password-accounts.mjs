@@ -47,6 +47,17 @@ export function requestReplayPassword(signal) {
     });
 }
 
+function passwordStepMessage(scenario, step) {
+    if (step === scenario.login?.account.step) return '填写本轮登录账号';
+    if (step === scenario.login?.field.step || scenario.change.fields.some(f => f.step === step && f.role === 'current'))
+        return '请到此账号的浏览器窗口输入当前密码，再点「已填写，继续」（限时 5 分钟）';
+    if (scenario.change.fields.some(f => f.step === step && f.role === 'new'))
+        return '请到此账号的浏览器窗口确认新密码，再点「已填写，继续」（限时 5 分钟）';
+    if (step === scenario.login?.submit.step) return '提交登录';
+    if (step === scenario.change.submit.step) return '提交改密';
+    return '回放录制步骤';
+}
+
 export async function replayPasswordAccounts({ browser, config, model, plan, item, scenario, newPassword, signal, progress }) {
     const rows = plan.accounts.map((account, index) => ({
         id: String(index + 1), title: account, status: '未执行', reason: '尚未开始。',
@@ -56,12 +67,21 @@ export async function replayPasswordAccounts({ browser, config, model, plan, ite
     checkpoint();
     await schedulePhase(plan, plan.phases[0], async (account, round) => {
         const row = rows[round.number - 1];
+        const log = message => console.log(`[第 ${round.number} 轮 · ${account}] ${message}`);
+        row.status = '执行中';
+        row.reason = '正在打开此账号的浏览器窗口。';
+        checkpoint();
         let context;
         try {
             const settings = {
                 ...config, url: scenario.entryUrl, replayLoginUser: account, user: account,
                 out: path.join(config.out, 'samples', row.id), runId: randomUUID(),
                 decisionStrategy: 'off', confirmedNewPassword: newPassword,
+                onPasswordReplayStep(step) {
+                    row.reason = `第 ${step} 步 · ${passwordStepMessage(scenario, step)}`;
+                    log(row.reason);
+                    checkpoint();
+                },
             };
             let saved, managed;
             if (!scenario.login) {
@@ -93,6 +113,7 @@ export async function replayPasswordAccounts({ browser, config, model, plan, ite
             row.reason = !scenario.login && !context ? '请先录制并保存这个账号的登录态。' :
                 '请核对账号登录状态、录制页面和表单，再重新回放。';
         } finally {
+            log(row.status);
             await context?.close().catch(() => {});
             checkpoint();
         }

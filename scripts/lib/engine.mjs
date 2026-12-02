@@ -1289,7 +1289,9 @@ export class Engine {
         const limit = this.caseStepLimit ?? this.config.maxSteps;
         if (++this.actions > limit)
             throw new Halt('达到步骤上限', `本用例达到最大操作次数（${limit}），停止继续尝试`);
-        console.log('  步骤：' + text);
+        if (this.config.onPasswordReplayStep && this.passwordChange)
+            this.config.onPasswordReplayStep(this.stepNumber);
+        else console.log('  步骤：' + text);
         if (spec.recordedFallback && this.config.randomDropdown === false) {
             spec = {
                 ...spec,
