@@ -91,6 +91,23 @@ function readKey(request) {
     return ['GET', 'HEAD'].includes(method) ? `${method} ${request.url()}` : null;
 }
 
+const emptyReadMessage =
+    /^(?:\d+\s*[:：]?\s*)?(?:no data|no records?|empty|data not found|暂无数据|无数据|没有数据|数据为空)$/i;
+const accessProblem =
+    /^(?:401|403|5\d\d)(?:\d{3})?\b|登录|未授权|无权限|unauthori[sz]ed|unauthenticated|forbidden|denied|(?:token|session)\s+(?:has\s+)?expired/i;
+export function emptyReadResponse(event) {
+    if (event.emptyRead === true) return true;
+    const detail = String(event.detail || '').trim();
+    return (
+        event.kind === 'api-body' &&
+        ['GET', 'HEAD'].includes(event.method) &&
+        event.status >= 200 &&
+        event.status < 300 &&
+        !accessProblem.test(detail) &&
+        emptyReadMessage.test(detail)
+    );
+}
+
 export class BrowserDiagnostics {
     constructor(context, { checkBusinessResponses = false, paused = () => false } = {}) {
         this.active = null;
@@ -216,6 +233,7 @@ export class BrowserDiagnostics {
             step: event.step ?? owner.step ?? null,
         };
         if (owner.privateFields) {
+            if (emptyReadResponse(saved)) saved.emptyRead = true;
             if (saved.detail) saved.detail = '密码用例已省略页面和接口返回的原文。';
             if (saved.url) delete saved.url;
         }
@@ -288,14 +306,15 @@ export async function observePageErrors(page) {
 }
 
 export function eventLabel(event) {
+    const endpoint = event.url ? ` ${event.url}` : '';
     if (event.kind === 'http')
-        return `HTTP ${event.status} ${event.method} ${event.url}${event.detail ? '：' + event.detail : ''}`;
+        return `HTTP ${event.status} ${event.method}${endpoint}${event.detail ? '：' + event.detail : ''}`;
     if (event.kind === 'requestfailed')
-        return `请求失败 ${event.method} ${event.url}：${event.detail}`;
+        return `请求失败 ${event.method}${endpoint}：${event.detail}`;
     if (event.kind === 'api-body')
-        return `接口返回失败 ${event.method} ${event.url}：${event.detail}`;
+        return `接口返回失败 ${event.method}${endpoint}：${event.detail}`;
     if (event.kind === 'requestcancelled')
-        return `请求取消 ${event.method} ${event.url}：${event.detail}`;
+        return `请求取消 ${event.method}${endpoint}：${event.detail}`;
     if (event.kind === 'pageerror') return `前端异常：${event.detail}`;
     if (event.kind === 'crash') return '浏览器页面崩溃';
     if (event.kind === 'ui-error') return `页面错误提示：${event.detail}`;

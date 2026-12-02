@@ -44,6 +44,18 @@ async function setup(t) {
     const requests = [];
     const pages = new Map();
     const server = http.createServer(async (req, res) => {
+        if (req.url === '/fixture-empty') return res.writeHead(200, {'content-type':'application/json'})
+            .end(JSON.stringify({success:false,code:400001,msg:'No data'}));
+        if (req.url === '/fixture-denied') return res.writeHead(200, {'content-type':'application/json'})
+            .end(JSON.stringify({success:false,code:403,msg:'Forbidden'}));
+        if (req.url === '/fixture-write') {
+            let body = '';
+            for await (const chunk of req) body += chunk;
+            const input = Object.fromEntries(new URLSearchParams(body));
+            const accepted = input.member !== 'rejected';
+            if (accepted) requests.push(input);
+            return res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({success:accepted}));
+        }
         if (req.url === '/done' && req.method === 'POST') {
             let body = '';
             for await (const chunk of req) body += chunk;
@@ -378,14 +390,19 @@ test('the selected recording runs once in each isolated account window and repor
     pages.set('/welcome/member', `<form id="login"><input placeholder="Member" name="member"><input type="password"><button>Continue</button></form>
         <template><form action="/done" method="post"><input name="member" type="hidden"><input name="next" type=password><input name="repeat" type=password><button>Finish</button></form></template>
         <script>login.onsubmit=e=>{e.preventDefault(); const next=document.querySelector('template').content.cloneNode(true);
-        next.querySelector('[name=member]').value=login.member.value;login.replaceWith(next);};</script>`);
+        next.querySelector('[name=member]').value=login.member.value;
+        next.querySelector('form').onsubmit=async e=>{e.preventDefault();await fetch('/fixture-write',{method:'PUT',body:new URLSearchParams(new FormData(e.target))});
+        sessionStorage.setItem('fixtureRead',e.target.member.value==='warning'?'/fixture-denied':'/fixture-empty');location.assign('/done')};login.replaceWith(next);};</script>`);
+    pages.set('/done','<h1>Account updated</h1><button>Profile</button><script>fetch(sessionStorage.getItem("fixtureRead"))</script>');
     const item = recorded(url, ['new', 'confirm'], 'Finish');
     const fields = JSON.parse(item.data).recordedPasswordFields.map(field => ({ ...field, step: field.step + 3 }));
     const current = { step: 2, purpose: 'current', position: 1, count: 1, source: 'user' };
     item.data = JSON.stringify({ recordedPasswordFields: [current, ...fields] });
     item.steps = ['在「Member」输入框中输入「original」', recordedPasswordStep({passwordField:current}), '点击「Continue」按钮', item.steps].join('\n');
+    item.expected += '\n接口请求成功，未出现 HTTP 错误或请求失败';
+    item.clickSteps = [{index:6,step:'点击「Finish」按钮',requests:[{method:'PUT',endpoint:origin+'/fixture-write',status:200,outcome:'完成'}]}];
     const scenario = compilePasswordChangeScenario(item, {origin});
-    const plan = {url, case:item.key, accounts:['alpha','beta'], concurrency:2, phases:[{name:'逐账号改密',rounds:2}],
+    const plan = {url, case:item.key, accounts:['alpha','beta','warning','rejected'], concurrency:4, phases:[{name:'逐账号改密',rounds:4}],
         passwordReplay:createHash('sha256').update(JSON.stringify(scenario)).digest('hex')};
     const workbook = {cases:[item],recordedPages:[url,origin+'/done']};
     assert.throws(() => selectedPasswordRecording(workbook,{...plan,passwordReplay:'stale'}));
@@ -417,9 +434,18 @@ test('the selected recording runs once in each isolated account window and repor
     }));
     const result = await running;
     assert.equal(result.results[0].status,'通过', result.results[0].reason);
+    assert.equal(result.results[0].passwordChangeConfirmed, true);
+    assert.equal(result.results[1].passwordChangeConfirmed, undefined);
     assert.notEqual(result.results[1].status,'通过');
     assert.equal(result.verdict,'未通过');
-    assert.deepEqual(requests,[{member:'alpha',next:newPassword,repeat:newPassword}]);
+    assert.equal(result.results[2].status, '失败');
+    assert.equal(result.results[2].passwordChangeConfirmed, true);
+    assert.match(result.results[2].reason, /站点已确认改密/);
+    assert.ok(!result.results[2].reason.includes('undefined'));
+    assert.equal(result.results[3].status, '失败');
+    assert.equal(result.results[3].passwordChangeConfirmed, undefined);
+    assert.deepEqual(requests.sort((a,b)=>a.member.localeCompare(b.member)),
+        ['alpha','warning'].map(member=>({member,next:newPassword,repeat:newPassword})));
     for (const name of ['index.html','results.json','summary.md']) {
         const report = await fs.readFile(path.join(out,name),'utf8');
         assert.ok(!report.includes(newPassword));

@@ -57,6 +57,8 @@ function fromOrdinary(summary) {
         status: r.status,
         reason: r.reason,
         category: r.category,
+        passwordChangeConfirmed: r.passwordChangeConfirmed === true,
+        passwordChangeManuallyConfirmed: r.passwordChangeManuallyConfirmed === true,
         directory: r.evidence_dir || '',
         durationMs: r.duration_ms,
         screenshot: r.screenshot,
@@ -86,7 +88,7 @@ function fromOrdinary(summary) {
     }));
     return {
         kind:
-            summary.kind === 'managed-password-change' ||
+            summary.kind === 'managed-password-change' || summary.kind === 'recorded-password-replay' ||
             (summary.kind == null && summary.input === 'KB 首次登录改密')
                 ? PASSWORD_CHANGE_REPORT
                 : '普通 Excel 用例',
@@ -343,6 +345,9 @@ export function assess(view, { interrupted = false } = {}) {
     let verdict;
     if (interrupted || view.interrupted)
         verdict = { level: 'bad', text: INTERRUPTED_REPLAY_VERDICT };
+    else if (accountReport && failed && cases.every(c => c.passwordChangeConfirmed || c.passwordChangeManuallyConfirmed))
+        verdict = { level: 'warn', text: cases.every(c => c.passwordChangeManuallyConfirmed)
+            ? '已改密（人工确认，接口检查异常）' : '已改密（用例检查异常）' };
     else if (signals.some((s) => s.level === 'bad')) verdict = { level: 'bad', text: '未通过' };
     else if (allSkipped) verdict = { level: 'warn', text: '未执行' };
     else if (blocked && blocked + skipped === cases.length)

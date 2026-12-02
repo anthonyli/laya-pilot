@@ -58,6 +58,7 @@ import {
 } from './recorded-navigation.mjs';
 import {
     eventLabel,
+    emptyReadResponse,
     HEALTH_EXPECTATIONS,
     OPTIONAL_API_EXPECTATION,
     observePageErrors,
@@ -149,21 +150,6 @@ function healthAssertion(text, health, completed, pageObserved) {
     };
 }
 
-const emptyReadMessage =
-    /^(?:\d+\s*[:：]?\s*)?(?:no data|no records?|empty|data not found|暂无数据|无数据|没有数据|数据为空)$/i;
-const accessProblem =
-    /^(?:401|403|5\d\d)(?:\d{3})?\b|登录|未授权|无权限|unauthori[sz]ed|unauthenticated|forbidden|denied|(?:token|session)\s+(?:has\s+)?expired/i;
-function emptyReadResponse(event) {
-    const detail = String(event.detail || '').trim();
-    return (
-        event.kind === 'api-body' &&
-        ['GET', 'HEAD'].includes(event.method) &&
-        event.status >= 200 &&
-        event.status < 300 &&
-        !accessProblem.test(detail) &&
-        emptyReadMessage.test(detail)
-    );
-}
 // The same polling request can fail many times. Report it once with a count.
 function countedLabels(events) {
     const counts = new Map();
@@ -1290,7 +1276,7 @@ export class Engine {
         if (++this.actions > limit)
             throw new Halt('达到步骤上限', `本用例达到最大操作次数（${limit}），停止继续尝试`);
         if (this.config.onPasswordReplayStep && this.passwordChange)
-            this.config.onPasswordReplayStep(this.stepNumber);
+            await this.config.onPasswordReplayStep(this.stepNumber);
         else console.log('  步骤：' + text);
         if (spec.recordedFallback && this.config.randomDropdown === false) {
             spec = {
@@ -1396,12 +1382,12 @@ export class Engine {
         const verb = spec.verb;
         let control;
         let action = verb;
-        if (verb === 'click' && this.passwordChange?.scenario.login?.submit.step === this.stepNumber) {
+        if (verb === 'click' && this.passwordChange?.scenario.login && this.passwordChange.scenario.login.submit.step === this.stepNumber) {
             const login = this.passwordChange.loginInput;
             if (!login || (await login.locator.count()) !== 1 || (await login.locator.inputValue()) !== login.value)
                 throw new Halt('登录账号已变化', '页面上的账号与本次回放不一致，请重新确认账号。');
         }
-        if (verb === 'click' && this.passwordChange?.scenario.change.submit.step === this.stepNumber) {
+        if (verb === 'click' && this.passwordChange && this.passwordChange.scenario.change.submit.step === this.stepNumber) {
             const button = await this.passwordChange.submitButton(this.page);
             try {
                 control = await this.clickTarget({locator:button,control:{name:spec.target,role:'button'}},text);
