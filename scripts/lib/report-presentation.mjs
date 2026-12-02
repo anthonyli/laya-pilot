@@ -59,6 +59,7 @@ h3 { font-size: 1rem; }
 .signals, .issues { padding-left: 1.2em; font-size: .93rem; color: var(--text); }
 .signals li + li, .issues li + li { margin-top: 3px; }
 .signals li::marker, .issues li::marker { color: var(--tone); }
+.affected-accounts { margin: 3px 0 8px; overflow-wrap: anywhere; }
 .stats { display: flex; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 15px 0; }
 .stat { flex: 1 1 100px; padding-inline: 24px; }
 .stat + .stat { border-inline-start: 1px solid var(--line); }

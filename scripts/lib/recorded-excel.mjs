@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { parse } from 'acorn';
 import { cmd, resolveSkillSettings, skillRoot } from '../common.mjs';
 import { lines } from './language.mjs';
-import { recordedFormTitle, recordedScenarios } from './recording-cases.mjs';
+import { recordedFormTitle, recordedScenarios, recordingReadiness } from './recording-cases.mjs';
 import { HEALTH_EXPECTATIONS } from './diagnostics.mjs';
 
 const actionNames = { click: '点击', check: '勾选', uncheck: '取消勾选', hover: '悬停在' };
@@ -298,6 +298,57 @@ export async function writeRecordedCases(cases, output, python, pages = [], form
     });
 }
 
+export function draftWorkbookPath(output) {
+    return output.slice(0, -path.extname(output).length) + '.drafts.xlsx';
+}
+
+export async function writeRecordingWorkbooks(
+    cases,
+    output,
+    python,
+    pages = [],
+    formCandidates = [],
+) {
+    const readiness = recordingReadiness(cases);
+    if (!readiness.drafts.length || !readiness.ready) {
+        await writeRecordedCases(cases, output, python, pages, formCandidates);
+        return { readiness, draftPath: readiness.drafts.length ? output : null };
+    }
+    const draftIds = new Set(readiness.drafts.map((item) => item.id));
+    const draftPath = draftWorkbookPath(output);
+    await fs.mkdir(path.dirname(output), { recursive: true });
+    const stage = await fs.mkdtemp(path.join(path.dirname(output), '.falcon-record-'));
+    const stagedDraft = path.join(stage, 'draft.xlsx');
+    const stagedReady = path.join(stage, 'ready.xlsx');
+    try {
+        await writeRecordedCases(
+            cases.filter((c) => draftIds.has(c.id)),
+            stagedDraft,
+            python,
+            pages,
+            formCandidates,
+        );
+        await writeRecordedCases(
+            cases.filter((c) => !draftIds.has(c.id)),
+            stagedReady,
+            python,
+            pages,
+            formCandidates,
+        );
+        // Publish with exclusive creation. Both workbooks must exist before the normal path is advertised.
+        await fs.copyFile(stagedDraft, draftPath, fs.constants.COPYFILE_EXCL);
+        try {
+            await fs.copyFile(stagedReady, output, fs.constants.COPYFILE_EXCL);
+        } catch (error) {
+            await fs.unlink(draftPath);
+            throw error;
+        }
+    } finally {
+        await fs.rm(stage, { recursive: true, force: true });
+    }
+    return { readiness, draftPath };
+}
+
 export async function exportRecording(file, output, python) {
     const source = await fs.readFile(file, 'utf8');
     const marker = source.lastIndexOf(manifestMarker);
@@ -324,7 +375,7 @@ export async function exportRecording(file, output, python) {
                 entries,
                 (generated.skipped ?? []).filter((item) => !/^REC-001 第 \d+ 步 /.test(item)),
             );
-            await writeRecordedCases(
+            await writeRecordingWorkbooks(
                 scenes.cases,
                 output,
                 python,
@@ -335,7 +386,7 @@ export async function exportRecording(file, output, python) {
         }
         for (const item of generated.cases)
             item.title = recordedFormTitle(item.title, lines(item.steps));
-        await writeRecordedCases(
+        await writeRecordingWorkbooks(
             generated.cases,
             output,
             python,
@@ -345,6 +396,6 @@ export async function exportRecording(file, output, python) {
         return generated;
     }
     const testCase = recordedCase(source);
-    await writeRecordedCases([testCase], output, python);
+    await writeRecordingWorkbooks([testCase], output, python);
     return testCase;
 }

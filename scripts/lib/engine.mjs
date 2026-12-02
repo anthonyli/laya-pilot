@@ -1,3 +1,8 @@
+import { textControlSelector } from './recorded-custom-click.mjs';
+import { waitForRecordedPassword } from './recorded-password-input.mjs';
+import { compilePasswordChangeScenario } from './password-change-scenario.mjs';
+import { VisiblePasswordChange } from './visible-password-change.mjs';
+import { loginAccountName } from './login-form.mjs';
 import { replayTabs } from './replay-tabs.mjs';
 import { MissingClickReview, missingClick } from './replay-missing-click.mjs';
 import { selectOptionChoices } from './ui-adapter-select.mjs';
@@ -27,7 +32,7 @@ import {
     cascaderOption,
     committedSelection,
     replayInteger,
-    randomizedText,
+    fillReplayText,
     resolveReplayField,
     stillMatched,
 } from './replay-fields.mjs';
@@ -564,6 +569,12 @@ export class Engine {
                         container,
                     );
                     await locator.waitForElementState('visible', { timeout });
+                } else if (recordedRole === 'customText') {
+                    locator = container
+                        .getByText(actual, { exact: true })
+                        .and(container.locator(textControlSelector))
+                        .filter({ visible: true });
+                    await locator.waitFor({ state: 'visible', timeout });
                 } else if (recordedRole === 'labelledButton') {
                     locator = container
                         .getByRole('button', options)
@@ -1237,19 +1248,23 @@ export class Engine {
             throw new Halt('录制步骤待补录', diagnosis.message + '；' + diagnosis.suggestion);
         if (diagnosis.status === 'needs-data')
             throw new Halt('缺少测试数据', diagnosis.message + '；' + diagnosis.suggestion);
-        const snap = await observe(this.page);
-        let specs = expandStep(text, {
-            controls: snap.controls,
-            area: this.area,
-            moduleRoutes: this.config.moduleRoutes,
-        });
-        if (this.review?.steps.length) specs = [describe(text)];
-        if (!specs.length)
-            specs = await semanticStep(text, snap, this.laya, {
-                meta: { case: this.current?.key },
-                minProbability: this.config.minProbability,
-                minMargin: this.config.minMargin,
+        let specs;
+        if (this.passwordChange || this.review?.steps.length) {
+            specs = [describe(text)];
+        } else {
+            const snap = await observe(this.page);
+            specs = expandStep(text, {
+                controls: snap.controls,
+                area: this.area,
+                moduleRoutes: this.config.moduleRoutes,
             });
+            if (!specs.length)
+                specs = await semanticStep(text, snap, this.laya, {
+                    meta: { case: this.current?.key },
+                    minProbability: this.config.minProbability,
+                    minMargin: this.config.minMargin,
+                });
+        }
         for (const spec of specs) {
             if (this.review?.steps.length) await this.review.allow(this.page, this.ui, spec);
             const uncertain = !['assertStep', 'bindRow', 'bindExactRecord', 'hover'].includes(
@@ -1283,6 +1298,14 @@ export class Engine {
                 recordedFallback: undefined,
             };
             this.noteOption(spec.field || spec.target, '使用录制值', spec.value);
+        }
+        if (spec.verb === 'manualPassword') {
+            if (this.config.headless || this.config.loadTiming)
+                throw new Halt('需要手动输入密码', '此用例需要在可见窗口填写密码。');
+            if (spec.purpose !== 'current' && !this.config.allowWrite)
+                throw new Halt('写入未启用', '回放设置新密码的步骤需要写入授权。');
+            if (this.passwordChange) return this.passwordChange.input(this.page, this.stepNumber, spec);
+            return waitForRecordedPassword(this.page, spec.position, spec.count, spec.purpose, new URL(this.config.url).origin);
         }
         if (spec.verb === 'switchTab') {
             this.page = await this.selectTab(Number(spec.target), spec.origin);
@@ -1371,7 +1394,14 @@ export class Engine {
         const verb = spec.verb;
         let control;
         let action = verb;
-        if (['closeSelect', 'pickDate', 'removeTag'].includes(verb)) {
+        if (verb === 'click' && this.passwordChange?.scenario.change.submit.step === this.stepNumber) {
+            const button = await this.passwordChange.submitButton(this.page);
+            try {
+                control = await this.clickTarget({locator:button,control:{name:spec.target,role:'button'}},text);
+            } finally {
+                await button.dispose();
+            }
+        } else if (['closeSelect', 'pickDate', 'removeTag'].includes(verb)) {
             const scope = spec.scope === 'dialog' ? await this.exactDialog() : this.page;
             await replayFormChoice(
                 this.page,
@@ -1585,22 +1615,31 @@ export class Engine {
                 this.noteFieldMatch(spec.target, found.control.name);
             if (verb === 'fill' || verb === 'clear') {
                 if (spec.range) spec.value = await replayInteger(found.locator, spec.range);
-                if (this.randomTextSteps?.has(text) && verb === 'fill') {
-                    const value = await found.locator.evaluate(randomizedText, spec.value);
-                    if (value !== spec.value) {
-                        spec.value = value;
-                        this.events.push({
-                            phase: this.phase,
-                            action: 'dynamic-fill',
-                            field: spec.target,
-                            value,
-                            note: `项目随机填值：${spec.target} → ${value}`,
-                        });
-                    }
-                }
-                await found.locator.fill(verb === 'clear' ? '' : spec.value);
-                if ((await found.locator.inputValue()) !== (verb === 'clear' ? '' : spec.value))
-                    throw new Halt('操作未生效', '填写后的实际输入值不一致');
+                const result = await fillReplayText(
+                    found.locator,
+                    verb === 'clear' ? '' : spec.value,
+                    {
+                        account: verb === 'fill' && this.config.replayLoginUser,
+                        randomize: verb === 'fill' && this.randomTextSteps?.has(text),
+                        recordedLogin:
+                            verb === 'fill' &&
+                            loginAccountName.test(spec.target) &&
+                            describe(nextText).purpose === 'current',
+                        recordedSubmit: this.passwordChange?.scenario.login?.account.step === this.stepNumber
+                            ? this.passwordChange.scenario.login.submit.name : undefined,
+                        url: this.config.url,
+                    },
+                );
+                spec.value = result.value;
+                if (result.source === 'dynamic-fill')
+                    this.events.push({
+                        phase: this.phase,
+                        action: result.source,
+                        field: spec.target,
+                        value: result.value,
+                        note: `项目随机填值：${spec.target} → ${result.value}`,
+                    });
+                if (result.source === 'login-account') action = 'fill-login-account';
                 if (fieldKind && fieldKind !== 'search')
                     this.review?.remember(
                         'input',
@@ -2077,6 +2116,14 @@ export class Engine {
         const caseDir = this.caseDirectories.for(Symbol(), c.id, c.title);
         result.evidence_dir = caseDir;
         await fs.mkdir(path.join(this.config.out, caseDir), { recursive: true });
+        const manualPasswords = lines(c.steps).some(
+            (step) => describe(step).verb === 'manualPassword',
+        );
+        this.passwordChange = null;
+        if (manualPasswords && !this.config.headless && !this.config.loadTiming) {
+            const scenario = compilePasswordChangeScenario(c, { origin: this.config.url });
+            if (scenario) this.passwordChange = new VisiblePasswordChange(scenario, this.config, c.key);
+        }
         let pendingScreenshotWrite;
         const capture = async (details) => {
             const evidence = {
@@ -2085,7 +2132,8 @@ export class Engine {
                 at: new Date().toISOString(),
             };
             result.evidence.push(evidence);
-            if (this.config.replayLoginActive || this.config.loadTiming) return evidence.sequence;
+            if (manualPasswords || this.config.replayLoginActive || this.config.loadTiming)
+                return evidence.sequence;
             const label = { step: '步骤', assertion: '预期' }[evidence.phase] || evidence.phase;
             // e.g. 03-预期2-失败.jpg: order, phase and outcome are visible in the folder listing.
             const outcome = evidence.status ? `-${slug(evidence.status, 8)}` : '';
@@ -2163,7 +2211,7 @@ export class Engine {
                 .map(expectation)
                 .find((spec) => spec.kind === 'navigation-url')?.target;
             healthExpected = expected.filter((text) => healthAssertions.has(text));
-            if (healthExpected.length) this.diagnostics?.begin(c.id, startup);
+            if (healthExpected.length) this.diagnostics?.begin(c.id, startup, { privateFields: manualPasswords });
             const legacyEntry =
                 /^REC-\d+$/.test(c.id) &&
                 !data.recordedScene &&
@@ -2257,6 +2305,7 @@ export class Engine {
                 for (const [index, original] of steps.entries()) {
                     if (index < replaced) continue;
                     let text = original;
+                    this.stepNumber = index + 1;
                     const stepStarted = performance.now();
                     const firstEvent = this.events.length;
                     const clickStep = {};
@@ -2466,6 +2515,7 @@ export class Engine {
         result.stepsCompleted = completed && !missed.length;
         result.actions = this.events;
         result.network_errors = this.failures.slice(failuresAt);
+        if (manualPasswords) result.network_errors = result.network_errors.map(({ status }) => ({ status }));
         result.page_navigations = this.navigationCount - navAt;
         this.lastCaseUiChanged = this.events.some(
             (x) =>
@@ -2488,6 +2538,7 @@ export class Engine {
         }
         if (
             touchedPage &&
+            !manualPasswords &&
             !this.config.replayLoginActive &&
             (!this.config.loadTiming || result.status !== '通过')
         ) {
@@ -2522,6 +2573,8 @@ export class Engine {
         this.fieldMatches.clear();
         await this.review?.handle?.dispose();
         this.review = null;
+        await this.passwordChange?.dispose();
+        this.passwordChange = null;
         if (
             result.status === '通过' ||
             (completed &&

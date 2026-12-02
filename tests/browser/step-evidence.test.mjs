@@ -633,3 +633,78 @@ test('project input settings independently control recorded account text and dro
         }
     }, content);
 });
+
+test('replay uses the configured account only on the login form, independently of random text', async () => {
+    const content = `<h1>Accounts</h1>
+    <form><input placeholder="Enter the login account"><input type="password"><button>Login</button></form>
+    <form><input aria-label="Account"><button>Create</button></form>`;
+    await fixture(async (out, url) => {
+        const browser = await chromium.launch();
+        try {
+            for (const replayLoginUser of ['selected-fixture', '']) {
+                const page = await browser.newPage();
+                const engine = new Engine(page, null, {
+                    url,
+                    out,
+                    origins: [url],
+                    data: {},
+                    maxSteps: 4,
+                    delay: 0,
+                    randomText: true,
+                    replayLoginUser,
+                    decisionStrategy: 'off',
+                });
+                const result = await engine.runCase(
+                    caseInput(url, {
+                        id: 'REC-001',
+                        title: '用户 · 新增',
+                        expected: '页面显示「Accounts」',
+                        steps: '在「Enter the login account」输入框中输入「recorded-user」\n在「Account」输入框中输入「created」',
+                    }),
+                );
+                assert.equal(result.status, '通过', result.reason);
+                assert.equal(
+                    await page.getByPlaceholder('Enter the login account').inputValue(),
+                    replayLoginUser || 'recorded-user',
+                );
+                assert.match(
+                    await page.getByLabel('Account', { exact: true }).inputValue(),
+                    /^created[a-z0-9]{6}$/,
+                );
+                assert.equal(
+                    engine.events.some((e) => e.action === 'fill-login-account'),
+                    !!replayLoginUser,
+                );
+                if (replayLoginUser) {
+                    await page
+                        .locator('form')
+                        .first()
+                        .evaluate((el) => (el.action = 'https://different.example.test'));
+                    await assert.rejects(
+                        engine.step('在「Enter the login account」输入框中输入「old」'),
+                        { category: '无法绑定登录账号' },
+                    );
+                    await page
+                        .locator('form')
+                        .first()
+                        .getByText('Login')
+                        .evaluate((el) => el.remove());
+                    await assert.rejects(
+                        engine.step(
+                            '在「Enter the login account」输入框中输入「old」',
+                            '在当前表单的第 1 个密码框中手动输入当前密码（共 1 个密码框）',
+                        ),
+                        { category: '无法绑定登录账号' },
+                    );
+                    assert.equal(
+                        await page.getByPlaceholder('Enter the login account').inputValue(),
+                        replayLoginUser,
+                    );
+                }
+                await page.close();
+            }
+        } finally {
+            await browser.close();
+        }
+    }, content);
+});

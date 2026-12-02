@@ -1,7 +1,31 @@
 // Only a visible replay host can provide an operator and a live browser window.
 import { randomUUID } from 'node:crypto';
+import { registerSecret } from './diagnostics.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { authRoute, findRecordingAuth, rememberRecordingAuth } from './recording-auth.mjs';
+
+let passwordSource;
+let requestedBindings = new Set();
+
+// The visible desktop worker installs this private source for one selected recording.
+export function setReplayPasswordSource(handler) {
+    passwordSource = handler;
+    requestedBindings = new Set();
+}
+
+export function hasReplayPasswordSource() {
+    return typeof passwordSource === 'function';
+}
+
+export async function takeReplayPassword(origin, rowKey, binding) {
+    if (!passwordSource || requestedBindings.has(binding)) return null;
+    requestedBindings.add(binding);
+    try {
+        return registerSecret(await passwordSource({ origin, rowKey, binding }));
+    } catch {
+        throw Error('无法读取本次回放的私密输入。');
+    }
+}
 
 let prompt;
 let unattended = false;

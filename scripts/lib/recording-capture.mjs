@@ -12,6 +12,13 @@ import {
     saveAuthState,
 } from './auth-state.mjs';
 import { readCreateState, compareCreateStates } from './recorded-create.mjs';
+import {
+    passwordSignals,
+    passwordForm,
+    resolvePasswordField,
+} from './recording-password-fields.mjs';
+import { passwordFormGroups } from './recorded-password-input.mjs';
+import { textControlSelector, watchPasswordVisibility } from './recorded-custom-click.mjs';
 import { randomBytes } from 'node:crypto';
 import { resolveUiAdapters, validateUiAdapterSelectors } from './ui-adapters.mjs';
 import { selectOptionName } from './ui-adapter-select.mjs';
@@ -67,6 +74,7 @@ function installRecorder(
         iconClassSource,
         dialogSelector,
         cardTitleSelector,
+        textControlSelector,
         selectMarkup,
         createUi,
     },
@@ -81,6 +89,9 @@ function installRecorder(
     readNavigationIconClass,
     readCreateState,
     compareCreateStates,
+    passwordSignals,
+    passwordFormGroups,
+    watchPasswordVisibility,
 ) {
     if (location.origin !== origin || globalThis[snapshotKey]) return;
     const actionControls =
@@ -265,10 +276,9 @@ function installRecorder(
         true,
     );
     function passwordField(element) {
-        return (
-            element instanceof HTMLInputElement &&
-            (knownPasswordFields.has(element) || element.matches(loginPasswordSelector))
-        );
+        if (!(element instanceof HTMLInputElement)) return false;
+        if (element.matches(loginPasswordSelector)) knownPasswordFields.add(element);
+        return knownPasswordFields.has(element);
     }
     function privateField(element, target) {
         return (
@@ -283,6 +293,45 @@ function installRecorder(
             secretField.test(target?.name || '') ||
             secretField.test(element.name || '')
         );
+    }
+    function passwordFormAt(element) {
+        if (!(element instanceof HTMLInputElement)) return;
+        const group = passwordFormGroups(knownPasswordFields).find(({ fields }) =>
+            fields.includes(element),
+        );
+        if (!group || group.fields.length > 16) return;
+        const { scope, fields } = group;
+        const position = fields.indexOf(element) + 1;
+        const identity = visibleElements(
+            scope,
+            'input:not([type]),input[type=text],input[type=email]',
+        ).some(
+            (el) =>
+                !fields.includes(el) &&
+                /account|user|email|账号|账户|邮箱|用户名/i.test(
+                    [el.name, el.autocomplete, identify(el)?.name].join(' '),
+                ),
+        );
+        const buttons = visibleElements(scope, 'button,[role=button],input[type=submit]').filter(
+            (el) => !el.closest('[' + toolAttribute + ']'),
+        );
+        return {
+            position,
+            fields: fields.map((el) =>
+                passwordSignals(
+                    [
+                        el.autocomplete,
+                        el.name,
+                        el.id,
+                        identify(el)?.name,
+                        el.placeholder,
+                        formItemLabel(el, selectMarkup),
+                    ].join(' '),
+                ),
+            ),
+            form: passwordSignals(buttons.map((el) => identify(el)?.name).join(' ')),
+            hasIdentity: identity,
+        };
     }
     function validationRules(element) {
         if (
@@ -1015,6 +1064,14 @@ function installRecorder(
             )
                 noteLogin(element || path[0], true, element);
             const treeNode = path[0].closest('[role=treeitem]');
+            // Also identify the field before a named eye control changes its input type.
+            // This keeps subsequent input redacted even when the field was never focused.
+            if (!path[0].matches('input,textarea,select')) {
+                const at = performance.timeOrigin + event.timeStamp;
+                watchPasswordVisibility(path[0], passwordField, () =>
+                    emit({ kind: 'passwordVisibility', confirmedAt: at }),
+                );
+            }
             const treePart = path[0].closest('.ant-tree-switcher,.ant-tree-node-content-wrapper');
             if (
                 treeNode &&
@@ -1094,6 +1151,25 @@ function installRecorder(
                     emit({ kind: 'click', target: card });
                     return;
                 }
+                const custom = path[0].closest(textControlSelector);
+                const name = custom && visibleText(custom);
+                // Playwright's exact text locator selects the smallest matching element.
+                // A leaf control with its own text is reproducible in both exports.
+                if (
+                    name &&
+                    name.length < 180 &&
+                    !custom.children.length &&
+                    !custom.matches('[disabled],[aria-disabled=true]') &&
+                    visibleElements(document, textControlSelector).filter(
+                        (el) => visibleText(el) === name,
+                    ).length === 1
+                ) {
+                    emit({
+                        kind: 'click',
+                        target: { locator: 'customText', role: 'button', name },
+                    });
+                    return;
+                }
                 const candidate = navigationIcon(path[0]);
                 emit({
                     kind: 'unsupported',
@@ -1161,6 +1237,7 @@ function installRecorder(
                 emit({
                     kind: 'unsupported',
                     reason: '敏感输入或文件操作需要独立的测试数据配置。',
+                    passwordForm: passwordFormAt(element),
                 });
                 return;
             }
@@ -1282,6 +1359,9 @@ function installRecorder(
             :host([data-bottom]){top:auto;bottom:12px}
             button{border:1px solid #8293a4;border-radius:5px;padding:6px 9px;background:#142338;color:white;font:13px system-ui;cursor:pointer}
             button[aria-pressed=true],button:last-child{background:#fff;color:#142338}
+            .review{position:absolute;right:0;top:100%;min-width:270px;max-width:85vw;max-height:65vh;overflow:auto;background:#142338;border:1px solid #8293a4;padding:10px;border-radius:8px;font:13px system-ui}
+            :host([data-bottom]) .review{top:auto;bottom:100%}
+            .review fieldset{margin:4px 0 8px;padding:5px;border:0}.review label{display:inline-block;margin:3px}
         </style><button type="button" aria-pressed="false">添加检查点</button><button type="button" data-move></button><button type="button">完成录制</button>`;
         [mark] = view.querySelectorAll('button');
         const move = view.querySelector('[data-move]');
@@ -1312,14 +1392,57 @@ function installRecorder(
             mark.textContent = active ? '点击要检查的内容' : '添加检查点';
         });
         const stop = view.querySelector('button:last-child');
-        stop.addEventListener('click', async () => {
+        const answers = {};
+        async function save() {
             stop.disabled = true;
             stop.textContent = '正在保存…';
-            if (!(await emit({ kind: 'stop' }))) {
+            const result = await emit({ kind: 'stop', answers });
+            if (!result) {
                 stop.disabled = false;
                 stop.textContent = '重试完成录制';
+                return;
             }
-        });
+            if (!result.review?.length) return;
+            const panel = document.createElement('form');
+            panel.className = 'review';
+            panel.setAttribute('aria-label', '确认密码框用途');
+            for (const { index, position, count } of result.review) {
+                const group = document.createElement('fieldset');
+                const legend = document.createElement('legend');
+                legend.textContent = `第 ${index + 1} 步：表单第 ${position}/${count} 个密码框`;
+                group.append(legend);
+                for (const [value, name] of Object.entries({
+                    current: '当前密码',
+                    new: '新密码',
+                    confirm: '确认新密码',
+                    review: '保留待确认',
+                })) {
+                    const label = document.createElement('label');
+                    const radio = document.createElement('input');
+                    radio.type = 'radio';
+                    radio.name = String(index);
+                    radio.value = value;
+                    radio.required = true;
+                    label.append(radio, name);
+                    group.append(label);
+                }
+                panel.append(group);
+            }
+            const confirm = document.createElement('button');
+            confirm.type = 'submit';
+            confirm.textContent = '保存用途并完成';
+            panel.append(confirm);
+            panel.addEventListener('submit', (event) => {
+                event.preventDefault();
+                for (const [key, value] of new FormData(panel)) answers[key] = value;
+                panel.remove();
+                void save();
+            });
+            view.append(panel);
+            stop.textContent = '请确认密码框用途';
+            panel.querySelector('input').focus();
+        }
+        stop.addEventListener('click', save);
         const placeTools = () => {
             const parent = document.querySelector('dialog:modal') || document.body;
             if (host.parentElement !== parent) parent.append(host);
@@ -1344,6 +1467,7 @@ export async function captureRecording({
     onReady,
     loginAsSetup = false,
     freshSession = false,
+    decideRecordingField,
     authRoot,
     user,
     authReset,
@@ -1666,14 +1790,50 @@ export async function captureRecording({
                 }
             });
         }
-        function captureEvent({ page: source, frame }, event) {
+        const fieldDecisions = new Map();
+        async function resolveFields() {
+            for (const action of actions) {
+                if (!action.passwordForm) continue;
+                const form = action.passwordForm;
+                const key = JSON.stringify(form);
+                if (!fieldDecisions.has(key)) {
+                    fieldDecisions.set(key, resolvePasswordField(form, decideRecordingField));
+                }
+                action.passwordField = { ...(await fieldDecisions.get(key)) };
+                delete action.passwordForm;
+            }
+        }
+        async function captureEvent({ page: source, frame }, event) {
             const tab = tabs.get(source);
             if (!tab || ending || !event || JSON.stringify(event).length > 100000) return;
             const before = stateAt(event.before, captureOrigin(tab, frame.url()));
             if (!before) return;
             if (frame === source.mainFrame()) activatePage(source);
             if (event.kind === 'focusTab') return;
+            if (event.kind === 'passwordVisibility') {
+                if (
+                    frame === source.mainFrame() &&
+                    active?.clickAt === event.confirmedAt &&
+                    active.reason === '可点击元素没有可识别的控件角色。'
+                )
+                    active.passwordVisibility = true;
+                return;
+            }
             if (event.kind === 'stop' && frame === source.mainFrame()) {
+                await resolveFields();
+                const review = [];
+                for (const [index, action] of actions.entries()) {
+                    const field = action.passwordField;
+                    if (field?.purpose !== 'unknown' || !decideRecordingField) continue;
+                    const answer = event.answers?.[index];
+                    if (['current', 'new', 'confirm'].includes(answer)) {
+                        field.purpose = answer;
+                        field.source = 'user';
+                    } else if (answer !== 'review') {
+                        review.push({ index, position: field.position, count: field.count });
+                    }
+                }
+                if (review.length) return { review };
                 if (active) active.after = before;
                 finish();
                 return true;
@@ -1705,6 +1865,12 @@ export async function captureRecording({
                 append({ kind: 'unsupported', reason: '当前录制无法定位内嵌页面的操作。', before });
                 return;
             }
+            delete event.passwordField;
+            if (event.passwordForm) {
+                const form = event.kind === 'unsupported' && passwordForm(event.passwordForm);
+                if (form) event.passwordForm = form;
+                else delete event.passwordForm;
+            }
             append({ ...event, before });
         }
         await page.exposeBinding(binding, captureEvent);
@@ -1726,11 +1892,12 @@ export async function captureRecording({
             iconClassSource: iconClassPattern.source,
             dialogSelector: ui.dialog,
             cardTitleSelector: ui.cardTitle,
+            textControlSelector,
             selectMarkup: selectSelectors(ui),
             createUi: ui,
         };
         const recorderFor = (options) =>
-            `(${installRecorder})(${JSON.stringify(options)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates})`;
+            `(${installRecorder})(${JSON.stringify(options)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates}, ${passwordSignals}, ${passwordFormGroups}, ${watchPasswordVisibility})`;
         const recorderScript = recorderFor(recorderOptions);
         await page.addInitScript({ content: recorderScript });
         const pages = [];
@@ -1935,6 +2102,17 @@ export async function captureRecording({
             if (clickRows.has(action.clickAt)) action.clickRequests = clickRows.get(action.clickAt);
             delete action.clickAt;
         }
+        for (let i = actions.length - 1; i >= 0; i--) {
+            const action = actions[i];
+            if (!action.passwordVisibility) continue;
+            delete action.passwordVisibility;
+            if (
+                !action.requests.length &&
+                !action.clickRequests?.length &&
+                action.before?.url === action.after?.url
+            )
+                actions.splice(i, 1);
+        }
         const tabOrigins = new Map([...tabs.values()].map((tab) => [tab.number, tab.origin]));
         for (const action of actions)
             if (action.kind === 'switchTab') action.origin ??= tabOrigins.get(action.number);
@@ -1966,6 +2144,7 @@ export async function captureRecording({
                 if (firstBusinessPage >= 0) pages.splice(0, firstBusinessPage);
             }
         }
+        await resolveFields();
         for (const action of actions) delete action.loginControl;
         return {
             url: entryUrl,

@@ -13,6 +13,8 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { printPanel, resultLabel } from './cli-output.mjs';
 import { authRoot, cmd } from './entry.mjs';
+import { draftReason, recordingReadiness } from './recording-cases.mjs';
+import { createRecordingModel } from './recording-model.mjs';
 import { loadUiAdapter } from './ui-adapters.mjs';
 import {
     projectRunsDirectory,
@@ -68,18 +70,26 @@ function skippedSection(testCase) {
 }
 
 function excelReplaySection(excel, generated, adapterFile) {
+    const all = generated.cases ?? [generated];
+    const { drafts } = recordingReadiness(all);
+    const draftIds = new Set(drafts.map((item) => item.id));
+    const cases = all.filter((item) => !draftIds.has(item.id));
+    const notes = drafts.map((item) => `${item.id} 为草稿，${draftReason(item)}。`);
+    if (!cases.length) return ['REVIEW', notes];
     const write = generated.requiresWrite ? ' --allow-write' : '';
-    const longest = Math.max(
-        ...(generated.cases ?? [generated]).map((entry) => entry.steps.split('\n').length),
-    );
+    const windowMode = cases.some((entry) => entry.steps.includes('个密码框中手动输入'))
+        ? '--headed'
+        : '--headless';
+    const longest = Math.max(...cases.map((entry) => entry.steps.split('\n').length));
     const limit = longest > 25 ? ` --max-steps ${longest}` : '';
     const adapter = adapterFile ? ` --ui-adapter ${shellArgument(adapterFile)}` : '';
     return [
         'NEXT',
         [
+            ...notes,
             ...(write ? ['Replay writes in a test environment.'] : []),
             cmd(
-                `replay ${shellPath(excel)} --url ${shellArgument(safeUrl(generated.url))} --headless${write}${limit}${adapter}`,
+                `replay ${shellPath(excel)} --url ${shellArgument(safeUrl(generated.url))} ${windowMode}${write}${limit}${adapter}`,
             ),
         ],
     ];
@@ -101,21 +111,33 @@ async function recordExcel(url, output, options, channel, storageState) {
     printPanel('Record', 'A browser is opening. Use test data in the recording.', [
         ['IN THE BROWSER', ['Perform the workflow, then finish recording or close the browser.']],
     ]);
-    const captured = await captureRecording({
-        playwright: require('playwright'),
-        uiAdapters: await loadUiAdapter(options['ui-adapter']),
-        url: url.href,
-        channel,
-        storageState,
-        authRoot: options['fresh-session'] ? undefined : authRoot,
-        freshSession: options['fresh-session'],
-        loginAsSetup: !options['fresh-session'] && Boolean(process.env.LAYA_DESKTOP_SESSION),
-        user: options.user || process.env.TEST_USER,
-        authReset: options['auth-reset'],
-        authCheck: options['auth-check'] || process.env.TEST_AUTH_CHECK,
-        onAuth: (message) => console.log(message),
-        onReady: () => process.send?.({ type: 'recording-ready' }),
+    const model = createRecordingModel({
+        ...options,
+        provider:
+            options.provider ||
+            (process.env.LAYA_DESKTOP_AUTH_ROOT ? process.env.LAYA_PROVIDER : 'api'),
     });
+    let captured;
+    try {
+        captured = await captureRecording({
+            decideRecordingField: model.decideRecordingField,
+            playwright: require('playwright'),
+            uiAdapters: await loadUiAdapter(options['ui-adapter']),
+            url: url.href,
+            channel,
+            storageState,
+            authRoot: options['fresh-session'] ? undefined : authRoot,
+            freshSession: options['fresh-session'],
+            loginAsSetup: !options['fresh-session'] && Boolean(process.env.LAYA_DESKTOP_SESSION),
+            user: options.user || process.env.TEST_USER,
+            authReset: options['auth-reset'],
+            authCheck: options['auth-check'] || process.env.TEST_AUTH_CHECK,
+            onAuth: (message) => console.log(message),
+            onReady: () => process.send?.({ type: 'recording-ready' }),
+        });
+    } finally {
+        model.close();
+    }
     const recording = options['split-cases'] ? captured : parameterizeRecordedFields(captured);
     const spec = renderRecordingSpec(recording, options['browser-channel']);
     await fs.mkdir(path.dirname(output), { recursive: true });
@@ -144,8 +166,9 @@ async function recordExcel(url, output, options, channel, storageState) {
         flag: 'wx',
         mode: 0o600,
     });
+    let publication;
     try {
-        await converter.writeRecordedCases(
+        publication = await converter.writeRecordingWorkbooks(
             generated.cases,
             excel,
             options.python,
@@ -166,8 +189,15 @@ async function recordExcel(url, output, options, channel, storageState) {
     }
     const report = output.replace(/\.spec\.cjs$/, '.recording.html');
     await writeRecordingReport(report, generated);
-    printPanel('Record', resultLabel(0, 'Excel cases saved'), [
-        ['EXCEL', [excel, ...generated.cases.map((entry) => `${entry.id} ${entry.title}`)]],
+    const { readiness, draftPath } = publication;
+    process.send?.({ type: 'recording-readiness', readiness, draftPath });
+    const summary = readiness.drafts.length
+        ? `已保存 ${readiness.total} 条用例，其中 ${readiness.drafts.length} 条草稿需要确认。`
+        : 'Excel cases saved';
+    printPanel('Record', resultLabel(0, summary), [
+        ...(readiness.ready ? [['EXCEL', [excel]]] : []),
+        ...(draftPath ? [['DRAFT EXCEL', [draftPath]]] : []),
+        ['CASES', generated.cases.map((entry) => `${entry.id} ${entry.title}`)],
         ...skippedSection(generated),
         ['REPORT', [report]],
         ['PLAYWRIGHT SOURCE', [output]],
@@ -476,6 +506,13 @@ export async function runRecordingCommand(command, args) {
                 'storage-state': { type: 'string' },
                 user: { type: 'string' },
                 'fresh-session': { type: 'boolean' },
+                'record-model': { type: 'boolean' },
+                'no-record-model': { type: 'boolean' },
+                provider: { type: 'string' },
+                model: { type: 'string' },
+                'api-base': { type: 'string' },
+                'api-model': { type: 'string' },
+                'api-timeout': { type: 'string' },
                 'auth-reset': { type: 'boolean' },
                 'auth-check': { type: 'string' },
                 'ui-adapter': { type: 'string' },
@@ -502,6 +539,9 @@ export async function runRecordingCommand(command, args) {
                   '--auth-reset              Start without a saved login',
                   '--auth-check SELECTOR     Verify a marker on the authenticated page',
                   '--ui-adapter FILE         Load a project UI adapter (JSON)',
+                  '--record-model            Use the decision model for ambiguous recording fields (default)',
+                  '--no-record-model         Use recording rules and manual review only',
+                  '--provider api|local      Choose the recording decision provider',
                   '--split-cases             Generate independent cases from observed outcomes',
                   '--code-only               Save the Playwright file only',
                   '--browser-channel NAME   Use chrome, msedge or chromium',
@@ -546,16 +586,37 @@ export async function runRecordingCommand(command, args) {
         if (!source.endsWith('.spec.cjs')) throw Error('请选择录制生成的 .spec.cjs 用例。');
         const output = path.resolve(values.out ?? source.replace(/\.spec\.cjs$/, '.xlsx'));
         if (!output.toLowerCase().endsWith('.xlsx')) throw Error('Excel 输出文件须以 .xlsx 结尾。');
-        const { exportRecording } = await import('./recorded-excel.mjs');
+        const { draftWorkbookPath, exportRecording } = await import('./recorded-excel.mjs');
         const testCase = await exportRecording(source, output, values.python);
-        printPanel('Export', resultLabel(0, 'Excel case saved'), [
-            ['EXCEL', [output]],
-            ...skippedSection(testCase),
-            excelReplaySection(output, testCase),
-        ]);
+        const readiness = recordingReadiness(testCase.cases || [testCase]);
+        process.send?.({
+            type: 'recording-readiness',
+            readiness,
+            draftPath: readiness.drafts.length
+                ? readiness.ready
+                    ? draftWorkbookPath(output)
+                    : output
+                : null,
+        });
+        printPanel(
+            'Export',
+            resultLabel(0, readiness.drafts.length ? '已导出录制草稿' : 'Excel case saved'),
+            [
+                ...(readiness.ready ? [['EXCEL', [output]]] : []),
+                ...(readiness.drafts.length
+                    ? [['DRAFT EXCEL', [readiness.ready ? draftWorkbookPath(output) : output]]]
+                    : []),
+                ...skippedSection(testCase),
+                excelReplaySection(output, testCase),
+            ],
+        );
         return 0;
     }
     const root = path.dirname(require.resolve('playwright/package.json'));
-    if (recording) return record(root, positionals[0], values);
+    if (recording) {
+        values['record-model'] =
+            args.lastIndexOf('--record-model') >= args.lastIndexOf('--no-record-model');
+        return record(root, positionals[0], values);
+    }
     return replay(root, positionals[0], values);
 }

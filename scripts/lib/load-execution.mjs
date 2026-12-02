@@ -23,7 +23,7 @@ import { findRecordingAuth } from './recording-auth.mjs';
 import { loadLoginCredentials } from './credentials.mjs';
 import { schedulePhase, validateLoadPlan } from './load-plan.mjs';
 import { writeLoadReport } from './load-report.mjs';
-import { lines, parseData } from './language.mjs';
+import { describe, lines, parseData } from './language.mjs';
 
 async function readCase(plan, config, model) {
     const file = path.resolve(plan.excel);
@@ -47,6 +47,8 @@ async function readCase(plan, config, model) {
     let login = false;
     if (format === 'structured') enforceReplayPolicy({ cases: [item] }, config);
     else {
+        if (lines(item.steps).some((step) => describe(step).verb === 'manualPassword'))
+            throw Error('此用例含手动密码输入，请在可见窗口回放。');
         const scene = parseData(item.data).recordedScene;
         const legacy = legacyLoginSetup(item);
         if (legacy && !legacy.setupOnly) throw Error('请把登录与业务操作拆成独立用例后再并发执行');

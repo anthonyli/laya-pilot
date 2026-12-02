@@ -1,3 +1,4 @@
+import { loginAccountName, loginButtonName, findReplayLoginInput } from './login-form.mjs';
 import { modelOrRules } from './replay-model.mjs';
 import { randomInt } from 'node:crypto';
 import { optionPurpose } from './test-data.mjs';
@@ -28,6 +29,53 @@ export function randomizedText(input, recorded) {
     const probe = input.cloneNode(false);
     probe.value = candidate;
     return candidate.length >= input.minLength && probe.validity.valid ? candidate : recorded;
+}
+
+// A recorded creation form may also call its business identifier "Login Account".
+// Only the live login form owns the selected project identity.
+export async function fillReplayText(
+    locator,
+    recorded,
+    { account, randomize, recordedLogin, recordedSubmit, url },
+) {
+    let source = 'recorded';
+    let value = recorded;
+    const target =
+        (account || randomize) && url
+            ? await locator.evaluateHandle(findReplayLoginInput, {
+                  origin: new URL(url).origin,
+                  accountName: loginAccountName,
+                  buttonName: loginButtonName,
+                  recordedSubmit,
+              })
+            : null;
+    try {
+        const login = target?.asElement();
+        const conflict = target && !login ? await target.jsonValue() : null;
+        if (conflict && account)
+            throw new Halt(
+                '无法绑定登录账号',
+                conflict === 'other-origin'
+                    ? '登录页面或表单提交地址不属于当前项目。'
+                    : '当前表单有多个登录账号框或登录按钮。',
+            );
+        if ((recordedLogin || recordedSubmit) && !login && account && account !== recorded)
+            throw new Halt('无法绑定登录账号', '无法在当前登录表单中确认录制的账号输入框。');
+        if (login && account) {
+            value = account;
+            source = 'login-account';
+        } else if (!recordedLogin && !recordedSubmit && !login && !conflict && randomize) {
+            value = await locator.evaluate(randomizedText, recorded);
+            if (value !== recorded) source = 'dynamic-fill';
+        }
+        const field = login || locator;
+        await field.fill(value);
+        if ((await field.inputValue()) !== value)
+            throw new Halt('操作未生效', '填写后的实际输入值不一致');
+        return { source, value };
+    } finally {
+        await target?.dispose();
+    }
 }
 
 // The model sees names and the requested purpose. Its result is always mapped back

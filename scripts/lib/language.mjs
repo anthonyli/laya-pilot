@@ -81,6 +81,18 @@ export function replayData(defaults, overrides, runId) {
     return values;
 }
 export function describe(step) {
+    const password = step.match(
+        /^在当前表单的第 (\d+) 个密码框中手动输入(当前密码|新密码|确认密码)（共 (\d+) 个密码框）$/,
+    );
+    if (password) {
+        const purpose = { 当前密码: 'current', 新密码: 'new', 确认密码: 'confirm' }[password[2]];
+        return {
+            verb: 'manualPassword',
+            purpose,
+            position: Number(password[1]),
+            count: Number(password[3]),
+        };
+    }
     const choice = step.match(/^在(弹窗的)?「([^」]+)」(移除已选项|选择日期)「([^」]+)」$/);
     if (choice && (choice[3] !== '选择日期' || /^\d{4}-\d{2}-\d{2}$/.test(choice[4])))
         return {
@@ -95,6 +107,8 @@ export function describe(step) {
     const tab = step.match(/^切换到浏览器标签页 ([1-9]\d*)（(https?:\/\/[^/?#\s]+)）$/);
     if (tab && URL.canParse(tab[2]) && new URL(tab[2]).origin === tab[2])
         return { verb: 'switchTab', target: tab[1], origin: tab[2] };
+    const custom = step.match(/^点击文本为「([^」]+)」的自定义控件$/);
+    if (custom) return { verb: 'click', recordedRole: 'customText', target: custom[1] };
     const labelled = step.match(/^(在弹窗中)?点击标签为「([^」]+)」的按钮$/);
     if (labelled)
         return {

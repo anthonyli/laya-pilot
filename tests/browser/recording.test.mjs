@@ -145,7 +145,7 @@ test('records through login and reload, retains unresolved steps, and moves the 
                 ? '<form action="/index/realtime"><input aria-label="Account"><input type="password" aria-label="Password"><button>Login</button></form>'
                 : `<button style="position:fixed;right:12px;bottom:12px;width:220px;height:44px">Edit Area</button>
                <button role="tab" style="position:fixed;right:12px;top:12px;width:220px;height:44px">Run Area</button>
-               <div tabindex="0">Custom widget</div><button>Add</button><button>Cancel</button>`,
+               <div tabindex="0">Custom widget</div><div>Unresolved region</div><button>Add</button><button>Cancel</button>`,
         );
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -170,6 +170,7 @@ test('records through login and reload, retains unresolved steps, and moves the 
             await page.getByRole('button', { name: '移至底部' }).press('Enter');
             await page.getByRole('tab', { name: 'Run Area' }).click();
             await page.getByText('Custom widget').click();
+            await page.getByText('Unresolved region').click();
             await page.reload();
             await page.getByRole('button', { name: '移至顶部' }).waitFor();
             await clickButton('移至顶部');
@@ -188,10 +189,11 @@ test('records through login and reload, retains unresolved steps, and moves the 
     assert.deepEqual(steps, [
         `打开网址 ${url}`,
         '在「Account」输入框中输入「tester」',
-        '待补录：敏感输入或文件操作需要独立的测试数据配置。',
+        '在当前表单的第 1 个密码框中手动输入当前密码（共 1 个密码框）',
         '点击「Login」按钮',
         '切换到「Edit Area」区域',
         '切换到「Run Area」区域',
+        '点击文本为「Custom widget」的自定义控件',
         '待补录：可点击元素没有可识别的控件角色。',
         `打开网址 ${new URL('/index/realtime?', url).href}`,
         '切换到「Edit Area」区域',
@@ -216,19 +218,28 @@ test('records through login and reload, retains unresolved steps, and moves the 
     ]);
     assert.deepEqual(JSON.parse(visits), recording.pages);
     const reader = fileURLToPath(new URL('../../scripts', import.meta.url));
-    const { stdout } = await exec(
-        python,
-        [
-            '-c',
-            'import io, sys, json; sys.stdin = io.StringIO(""); from worker import read_excel; print(json.dumps([case["steps"] for case in read_excel(sys.argv[1])["cases"]]))',
-            workbook,
-        ],
-        { env: { ...process.env, PYTHONPATH: reader } },
-    );
-    assert.deepEqual(
-        JSON.parse(stdout),
-        generated.cases.map((item) => item.steps),
-    );
+    const draftFile = path.join(dir, 'sequence.drafts.xlsx');
+    for (const [file, expectedCases] of [
+        [workbook, generated.cases.slice(0, 1)],
+        [draftFile, generated.cases.slice(1)],
+    ]) {
+        const { stdout } = await exec(
+            python,
+            [
+                '-c',
+                'import io, sys, json; sys.stdin = io.StringIO(""); from worker import read_excel; print(json.dumps([(case["id"],case["steps"]) for case in read_excel(sys.argv[1])["cases"]]))',
+                file,
+            ],
+            { env: { ...process.env, PYTHONPATH: reader } },
+        );
+        assert.deepEqual(
+            JSON.parse(stdout),
+            expectedCases.map((item) => [item.id, item.steps]),
+        );
+    }
+    const original = await fs.readFile(workbook);
+    await assert.rejects(exportRecording(specFile, workbook, python), { code: 'EEXIST' });
+    assert.deepEqual(await fs.readFile(workbook), original);
 });
 
 test('captures and replays native select options using their actual labels', async (t) => {

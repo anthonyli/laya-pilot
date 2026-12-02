@@ -2,6 +2,7 @@ import { describe, isAreaSwitch, lines, recordedReviewPrefix } from './language.
 import { HEALTH_EXPECTATIONS } from './diagnostics.mjs';
 import { createExpectation, saveConfirmationButton } from './recorded-create.mjs';
 import { editorStep } from './recorded-editor.mjs';
+import { compilePasswordChangeScenario } from './password-change-scenario.mjs';
 
 const pendingExpectation = '业务结果待补充（录制时未设置预期）';
 const optionalApiExpectation = '未观察到接口请求失败';
@@ -108,7 +109,30 @@ function manualExpectation(action, replacements) {
     return null;
 }
 
+const passwordPurposes = { current: '当前密码', new: '新密码', confirm: '确认密码' };
+
+export function recordedPasswordStep(action) {
+    const field = action.passwordField;
+    if (
+        !field ||
+        !['rule', 'model', 'user'].includes(field.source) ||
+        !Object.hasOwn(passwordPurposes, field.purpose) ||
+        !Number.isSafeInteger(field.position) ||
+        !Number.isSafeInteger(field.count) ||
+        field.position < 1 ||
+        field.position > field.count
+    )
+        return null;
+    return `在当前表单的第 ${field.position} 个密码框中手动输入${passwordPurposes[field.purpose]}（共 ${field.count} 个密码框）`;
+}
+
+function passwordFieldEntry(step, { position, count, purpose, source }) {
+    return { step, position, count, purpose, source };
+}
+
 function actionStep(action, row, values, replacements) {
+    const passwordStep = recordedPasswordStep(action);
+    if (passwordStep) return [passwordStep];
     const field = action.target;
     if (
         action.kind === 'click' &&
@@ -214,6 +238,7 @@ function actionStep(action, row, values, replacements) {
     if (action.kind === 'check' || action.kind === 'uncheck')
         return [`${action.kind === 'check' ? '勾选' : '取消勾选'}「${name}」复选框`];
     if (action.kind !== 'click') return null;
+    if (action.target.locator === 'customText') return [`点击文本为「${name}」的自定义控件`];
     if (action.target.locator === 'labelledButton')
         return [
             ...steps,
@@ -491,7 +516,38 @@ function orderedSteps(actions) {
     });
 }
 
+// Number unresolved actions in the same order used by the Excel runner.
+export function recordingReadiness(cases) {
+    const drafts = [];
+    const blocked = new Set();
+    for (const item of cases) {
+        const steps = lines(item.steps).flatMap((text, index) =>
+            text.startsWith(recordedReviewPrefix) ? [index + 1] : [],
+        );
+        const previous = sceneOf(item)?.previous;
+        if (steps.length || blocked.has(previous)) {
+            drafts.push({
+                id: item.id,
+                steps,
+                ...(blocked.has(previous) && { dependsOn: previous }),
+            });
+            blocked.add(item.id);
+        }
+    }
+    return { total: cases.length, ready: cases.length - drafts.length, drafts };
+}
+
+export function draftReason({ steps, dependsOn }) {
+    return [
+        steps.length ? `第 ${steps.join('、')} 步需要确认` : '',
+        dependsOn ? `依赖草稿 ${dependsOn}` : '',
+    ]
+        .filter(Boolean)
+        .join('，');
+}
+
 const sceneNames = {
+    'password-change': '修改密码',
     login: '登录',
     navigate: '区域切换',
     create: '新增配置',
@@ -1186,16 +1242,77 @@ export function parameterizeRecordedFields(recording) {
     };
 }
 
+function recordedFields(entries) {
+    return entries.flatMap(({ action }, index) =>
+        action?.passwordField ? [passwordFieldEntry(index + 1, action.passwordField)] : [],
+    );
+}
+
+// Record the observed transition into the password form. A click's caption alone
+// cannot distinguish opening settings from performing an unrelated business action.
+function passwordFormOpeners(entries, origin) {
+    const firstField = entries.findIndex(({ action }) => action?.passwordField);
+    const start = entries[0]?.step.startsWith('打开网址 ') ? 1 : 0;
+    const openers = [];
+    for (let i = start; i < firstField; i++) {
+        const { action } = entries[i];
+        if (
+            action?.kind !== 'click' ||
+            action.target?.scope ||
+            action.target?.row ||
+            action.target?.rowAmbiguous ||
+            !['button', 'link', 'tab', 'menuitem'].includes(action.target?.role) ||
+            !Array.isArray(action.clickRequests) ||
+            action.clickRequests.some(
+                (request) => !['GET', 'HEAD', 'OPTIONS'].includes(request.method),
+            )
+        )
+            return [];
+        const before = action.before,
+            next = entries[i + 1].action?.before;
+        const fromUrl = recordedEntryUrl(before?.url, origin),
+            url = recordedEntryUrl(next?.url, origin);
+        if (!fromUrl || !url) return [];
+        if (fromUrl !== url) openers.push({ step: i + 1, kind: 'navigation', fromUrl, url });
+        else if (
+            i + 1 === firstField &&
+            before.dialogs?.length === 0 &&
+            next.dialogs?.length === 1 &&
+            workbookText(next.dialogs[0])
+        )
+            openers.push({ step: i + 1, kind: 'dialog', fromUrl, url, dialog: next.dialogs[0] });
+        else return [];
+    }
+    return openers;
+}
+
+function recordedClicks(entries, labels) {
+    return entries.flatMap(({ action }, index) =>
+        action?.clickRequests && action !== entries[index + 1]?.action
+            ? [
+                  {
+                      index: index + 1,
+                      step: labels[index].replace(/^\d+\. /, ''),
+                      requests: action.clickRequests,
+                  },
+              ]
+            : [],
+    );
+}
+
 export function recordedScenarios(
     url,
     entries,
     notices = [],
     authenticatedAccount,
     parameters = {},
+    passwordChange = null,
 ) {
-    const groups = entries.some((e) => e.action?.kind === 'switchTab')
-        ? [{ kind: 'custom', entries }]
-        : groupRecordedSteps(entries);
+    const groups = passwordChange
+        ? [{ kind: 'password-change', entries }]
+        : entries.some((e) => e.action?.kind === 'switchTab')
+          ? [{ kind: 'custom', entries }]
+          : groupRecordedSteps(entries);
     const login = groups.find((group) => group.kind === 'login');
     const account = login?.entries
         .map(({ step }) => step.match(/^在「([^」]+)」输入框中输入「([^」]+)」$/))
@@ -1210,18 +1327,10 @@ export function recordedScenarios(
             if (step.startsWith(recordedReviewPrefix)) skipped.push(`${id} 第 ${j + 1} 步 ${step}`);
             return `${j + 1}. ${step}`;
         });
-        const clickSteps = entries.flatMap(({ action }, index) =>
-            action?.clickRequests && action !== entries[index + 1]?.action
-                ? [
-                      {
-                          index: index + 1,
-                          step: steps[index].replace(/^\d+\. /, ''),
-                          requests: action.clickRequests,
-                      },
-                  ]
-                : [],
-        );
+        const clickSteps = recordedClicks(entries, steps);
+        const passwordFields = recordedFields(entries);
         const write =
+            kind === 'password-change' ||
             actions.some(possibleWrite) ||
             entries.some(({ step }) => {
                 const button = step.match(/^(?:在弹窗中)?点击「(.+)」按钮$/)?.[1];
@@ -1232,11 +1341,19 @@ export function recordedScenarios(
             previous: i ? `REC-${String(i).padStart(3, '0')}` : '',
         };
         if (authenticatedAccount || account) scene.account = authenticatedAccount || account;
-        const entryUrl = workbookUrl(actions[0]?.before?.url, new URL(url).origin);
+        const entryUrl =
+            passwordChange?.entryUrl || workbookUrl(actions[0]?.before?.url, new URL(url).origin);
         if (entryUrl) scene.url = entryUrl;
         const health = caseHealth(actions);
         const hasCheckpoint = entries.some(({ step }) => step.startsWith('检查步骤预期：'));
         let destination;
+        if (passwordChange) {
+            const submit = entries[passwordChange.change.submit.step - 1].action;
+            const origin = new URL(url).origin;
+            const before = recordedEntryUrl(submit?.before?.url, origin);
+            const after = recordedEntryUrl(submit?.after?.url, origin);
+            if (before && after && after !== before) destination = { url: after };
+        }
         if (kind === 'navigate' && !hasCheckpoint) {
             const last = actions.filter((action) => action.kind !== 'assert').at(-1);
             const after = last?.after?.url;
@@ -1269,13 +1386,29 @@ export function recordedScenarios(
         }
         return {
             id,
+            ...(passwordChange && { url: entryUrl }),
             title: recordedFormTitle(
                 sceneNames[scene.kind],
                 entries.map((entry) => entry.step),
             ),
             ...(clickSteps.length && { clickSteps }),
             preconditions: write ? writePrecondition : '',
-            data: JSON.stringify({ ...parameters, recordedScene: scene }),
+            data: JSON.stringify({
+                ...parameters,
+                recordedScene: scene,
+                ...(passwordFields.length && { recordedPasswordFields: passwordFields }),
+                ...(passwordChange?.openers?.length && {
+                    recordedPasswordFormOpeners: passwordChange.openers.map(
+                        ({ step, kind, fromUrl, url, dialog }) => ({
+                            step,
+                            kind,
+                            fromUrl,
+                            url,
+                            ...(dialog && { dialog }),
+                        }),
+                    ),
+                }),
+            }),
             steps: steps.join('\n'),
             expected: [
                 ...health,
@@ -1370,7 +1503,9 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
     const visits = recording.pages?.length ? { pages: recording.pages } : {};
     const candidates = formValidationCandidates(recording.actions);
     if (candidates.length) visits.formCandidates = candidates;
-    if (!splitCases || recording.actions.some((a) => a.kind === 'switchTab')) {
+    const ordered = !splitCases || recording.actions.some((a) => a.kind === 'switchTab');
+    const hasConfirmation = recording.actions.some((a) => a.passwordField?.purpose === 'confirm');
+    if (ordered || hasConfirmation) {
         const actions = recording.actions;
         if (!actions.some((action) => action.kind !== 'goto'))
             throw Error('录制中没有可转换的用户操作。');
@@ -1378,16 +1513,40 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
             orderedSteps([action]).map((step) => ({ action, step })),
         );
         if (actions[0]?.kind !== 'goto') entries.unshift({ step: `打开网址 ${initial}` });
-        return {
-            ...recordedScenarios(
-                initial,
-                entries,
-                recording.skipped,
-                recording.account,
-                recording.parameters,
-            ),
-            ...visits,
-        };
+        // Keep a complete password form together even when the labels on its two submit
+        // buttons would normally start independent login and edit scenes.
+        let passwordChange;
+        if (hasConfirmation) {
+            const labels = entries.map(({ step }) => step);
+            passwordChange = compilePasswordChangeScenario(
+                {
+                    id: 'REC-001',
+                    url: initial,
+                    steps: labels.join('\n'),
+                    clickSteps: recordedClicks(entries, labels),
+                    data: {
+                        recordedPasswordFields: recordedFields(entries),
+                        recordedPasswordFormOpeners: passwordFormOpeners(
+                            entries,
+                            new URL(initial).origin,
+                        ),
+                    },
+                },
+                { origin: initial },
+            );
+        }
+        if (ordered || passwordChange)
+            return {
+                ...recordedScenarios(
+                    initial,
+                    entries,
+                    recording.skipped,
+                    recording.account,
+                    recording.parameters,
+                    passwordChange,
+                ),
+                ...visits,
+            };
     }
     const origin = new URL(initial).origin;
     const cases = [];
@@ -1469,7 +1628,7 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
                 !blocking && (mutationKinds.has(kind) || actions.some(possibleWrite))
                     ? writePrecondition
                     : '',
-            data: Object.keys(data).length ? JSON.stringify(data, null, 2) : '',
+            data: '',
             steps: [
                 ...entry,
                 ...(blocking
@@ -1482,6 +1641,7 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
         };
         const labels = lines(result.steps);
         const clickSteps = [...entryClickSteps];
+        const passwordFields = [];
         let cursor = entry.length;
         for (const action of actions) {
             const label = orderedSteps([action]).at(-1);
@@ -1491,9 +1651,13 @@ export function generateRecordedCases(recording, { splitCases = false } = {}) {
             );
             if (index < 0) continue;
             cursor = index + 1;
+            if (action.passwordField)
+                passwordFields.push(passwordFieldEntry(cursor, action.passwordField));
             if (action.clickRequests)
                 clickSteps.push({ index: cursor, step: label, requests: action.clickRequests });
         }
+        if (passwordFields.length) data.recordedPasswordFields = passwordFields;
+        if (Object.keys(data).length) result.data = JSON.stringify(data, null, 2);
         if (clickSteps.length) result.clickSteps = clickSteps;
         cases.push(result);
         lastCase = blocking

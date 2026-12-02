@@ -125,6 +125,7 @@ const config = {
         ),
     ),
 };
+const requestedLoginUser = config.user;
 config.freshSession = flag('--fresh-session');
 if (config.freshSession) {
     // The case owns the login page, including when project defaults specify an identity.
@@ -441,6 +442,11 @@ async function main() {
             !config.cases.length ||
             config.cases.some((x) => x === c.id || x.padStart(3, '0') === c.id || x === c.key),
     );
+    if (selected.length === 1 && !config.headless && /^REC-\d+$/.test(selected[0].id)) {
+        config.replayLoginUser = requestedLoginUser;
+        config.privatePasswordRow = selected[0].key;
+    }
+    config.privateReplayEvidence = selected.some(c => lines(c.steps).some(step => describe(step).verb === 'manualPassword'));
     config.selection = {
         only_source_pass: false,
         total: input.cases.length,
@@ -713,7 +719,9 @@ async function main() {
                 page_navigations: 0,
             };
         } else {
-            await traces.begin();
+            // A password form can expose values in a DOM snapshot or in its request body.
+            if (!lines(c.steps).some((step) => describe(step).verb === 'manualPassword'))
+                await traces.begin();
             const reuseSplitPage =
                 !config.reloadEachCase &&
                 canReuseSplitRecordingPage(
@@ -798,7 +806,7 @@ main().catch(async (e) => {
     await fs.mkdir(config.out, { recursive: true }).catch(() => {});
     const screenshot = 'run/startup-failure.png';
     const captured =
-        !config.replayLoginActive &&
+        !config.replayLoginActive && !config.privateReplayEvidence &&
         (await captureFailureScreenshot(activePage, path.join(config.out, screenshot)));
     // Keep a results.json so readers and index.html can explain why nothing ran.
     const hasResults = await fs.access(path.join(config.out, RUN_FILES.results)).then(
@@ -818,7 +826,7 @@ main().catch(async (e) => {
                             category: e.category || '启动失败',
                             message: errorMessage,
                             url:
-                                activePage && !config.replayLoginActive
+                                activePage && !config.replayLoginActive && !config.privateReplayEvidence
                                     ? safeUrl(activePage.url())
                                     : null,
                             screenshot: captured ? screenshot : null,

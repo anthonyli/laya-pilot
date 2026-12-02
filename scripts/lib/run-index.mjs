@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { LATEST_RUN, projectRunsDirectory, RUN_FILES } from './run-layout.mjs';
 import { writePrivateJson } from './run-state.mjs';
+import { draftReason, recordingReadiness } from './recording-cases.mjs';
 import { eventLabel } from './diagnostics.mjs';
 import { reportStyles, setupScreenshotViewer } from './report-presentation.mjs';
 
@@ -20,6 +21,7 @@ const PASS = new Set(['通过', '已验证', '已完成', '预期失败', 'passe
 const FAIL = new Set(['失败', '未生成', 'failed', 'unexpected', 'timedOut']);
 const UNVERIFIED = new Set(['未验证', '待补证']);
 const NEUTRAL = new Set(['不适用', '未选择', '跳过', 'skipped']);
+const PASSWORD_CHANGE_REPORT = '账号改密';
 
 export function outcome(status = '') {
     if (PASS.has(status)) return 'pass';
@@ -83,7 +85,11 @@ function fromOrdinary(summary) {
         unidentified: (r.unidentified_controls || []).length,
     }));
     return {
-        kind: '普通 Excel 用例',
+        kind:
+            summary.kind === 'managed-password-change' ||
+            (summary.kind == null && summary.input === 'KB 首次登录改密')
+                ? PASSWORD_CHANGE_REPORT
+                : '普通 Excel 用例',
         source: [summary.input, summary.url].filter(Boolean).join(' · '),
         durationMs: summary.durationMs,
         decisionStrategy: summary.decisionStrategy,
@@ -258,6 +264,24 @@ function fromPlaywright(report, out) {
     };
 }
 
+function passwordChangeProblems(cases) {
+    const groups = new Map();
+    for (const item of cases) {
+        const state = outcome(item.status);
+        if (state !== 'fail' && state !== 'blocked') continue;
+        const reason = item.reason || '本次记录没有保存具体原因。';
+        const key = JSON.stringify([state, item.category || '', reason]);
+        if (!groups.has(key))
+            groups.set(key, { state, category: item.category, reason, accounts: [] });
+        groups.get(key).accounts.push({ id: item.id, title: item.title });
+    }
+    return [...groups.values()].map(({ state, category, reason, accounts }) => ({
+        level: state === 'fail' ? 'bad' : 'warn',
+        text: `${accounts.length} 个账号${state === 'fail' ? '失败' : '被阻断'}${category ? '（' + category + '）' : ''}。${reason}`,
+        accounts,
+    }));
+}
+
 /** Reliability signals: what a reader must know before trusting the result. */
 export function assess(view, { interrupted = false } = {}) {
     const { cases } = view;
@@ -286,11 +310,13 @@ export function assess(view, { interrupted = false } = {}) {
 
     if (view.error) add('bad', `运行没有正常完成：${view.error.message ?? view.error}`);
     if (!cases.length && !view.error) add('bad', '没有执行任何用例。');
-    if (failed) add('bad', `${failed} 条用例失败，先看下方标红的用例。`);
+    const accountReport = view.kind === PASSWORD_CHANGE_REPORT;
+    if (accountReport) signals.push(...passwordChangeProblems(cases));
+    else if (failed) add('bad', `${failed} 条用例失败，先看下方标红的用例。`);
     if (allSkipped) add('warn', `全部 ${skipped} 条用例均被跳过，没有实际执行。`);
     else if (skipped) add('info', `${skipped} 条用例被跳过。`);
     if (flaky) add('warn', `${flaky} 条用例结果不稳定，请查看重试和前次失败证据。`);
-    if (blocked)
+    if (blocked && !accountReport)
         add('warn', `${blocked} 条用例被阻断或没有执行完，它们的结论不代表页面功能是否正确。`);
     if (unverifiedCases || unverified)
         add(
@@ -332,7 +358,12 @@ export function assess(view, { interrupted = false } = {}) {
         verdict = { level: 'warn', text: '通过，但需要复核' };
     else verdict = { level: 'ok', text: '通过，证据完整' };
     if (!signals.length && verdict.level === 'ok')
-        add('ok', '全部用例通过，没有发现阻断、未验证预期、执行错误或缺失的截图。');
+        add(
+            'ok',
+            accountReport
+                ? `已确认全部 ${passed} 个账号的目标密码。`
+                : '全部用例通过，没有发现阻断、未验证预期、执行错误或缺失的截图。',
+        );
     return {
         verdict,
         signals,
@@ -498,6 +529,8 @@ function clickRequestTable(recorded, replayed, recordingOnly = false) {
 }
 
 export async function writeRecordingReport(file, generated) {
+    const { drafts } = recordingReadiness(generated.cases);
+    const reasons = new Map(drafts.map((item) => [item.id, draftReason(item)]));
     const cases = generated.cases.map((c) => {
         const steps = c.steps.split('\n').map((step, i) => {
             const click = c.clickSteps?.find((s) => s.index === i + 1);
@@ -512,7 +545,9 @@ export async function writeRecordingReport(file, generated) {
         return (
             '<section><h2>' +
             escape(c.id + ' · ' + c.title) +
-            '</h2><ul class="timeline">' +
+            '</h2>' +
+            (reasons.has(c.id) ? '<p>草稿 · ' + escape(reasons.get(c.id)) + '。</p>' : '') +
+            '<ul class="timeline">' +
             steps.join('') +
             '</ul></section>'
         );
@@ -550,7 +585,7 @@ export async function writeRecordingReport(file, generated) {
     );
 }
 
-function caseHtml(c) {
+function caseHtml(c, accountReport) {
     const kind = outcome(c.status);
     const shot = (file, label) => screenshotButton(file, `${c.id} · ${c.title} · ${label}`);
     const rows = c.timeline
@@ -575,7 +610,7 @@ function caseHtml(c) {
     ];
     return `<details class="case ${kind}" ${kind === 'pass' || kind === 'neutral' ? '' : 'open'} id="case-${escape(c.id)}">
 <summary><span class="badge ${kind}">${escape(c.status)}</span> <span class="case-id">${escape(c.id)}</span> <span class="case-title">${escape(c.title)}</span>
-<small>${escape(c.location || '')} · 用例耗时 ${duration(c.durationMs)}</small></summary>
+${accountReport ? '' : `<small>${escape(c.location || '')} · 用例耗时 ${duration(c.durationMs)}</small>`}</summary>
 <div class="case-body">
 ${c.reason ? `<p class="reason">${escape(c.reason)}${c.category ? ` <small>（${escape(c.category)}）</small>` : ''}</p>` : ''}
 ${issues.length ? `<details class="diagnostics"><summary>检查与诊断（${issues.length}）</summary><ul class="issues">${issues.map((i) => `<li class="${escape(i.tone || 'fail')}">${escape(i.text ?? i)}</li>`).join('')}</ul></details>` : ''}
@@ -593,8 +628,18 @@ export function renderIndex(view, assessment, files, hasTrace = false) {
     const cases = [...view.cases].sort(
         (a, b) => ORDER[outcome(a.status)] - ORDER[outcome(b.status)],
     );
-    const caseMarkup = cases.map(caseHtml).join('\n');
+    const accountReport = view.kind === PASSWORD_CHANGE_REPORT;
+    const caseMarkup = cases.map((c) => caseHtml(c, accountReport)).join('\n');
     const { verdict, signals } = assessment;
+    const signalMarkup = signals
+        .map(({ level, text, accounts }) => {
+            const links = accounts?.map(
+                ({ id, title }) =>
+                    `<a href="#case-${escape(encodeURIComponent(id))}">${escape(title)}</a>`,
+            );
+            return `<li class="${level}">${escape(text)}${links ? '<div class="affected-accounts">' + links.join('、') + '</div>' : ''}</li>`;
+        })
+        .join('');
     const stat = (label, value, kind) =>
         `<div class="stat ${value ? kind : ''}"><b>${value}</b><span>${label}</span></div>`;
     const links = files
@@ -609,14 +654,14 @@ export function renderIndex(view, assessment, files, hasTrace = false) {
 <style>${reportStyles}</style></head><body>
 <header class="masthead"><div class="brand-row"><div class="brand"><img src="data:image/png;base64,${reportLogo}" width="32" height="32" alt="">Falcon</div>
 <small>生成于 ${escape(new Date().toLocaleString('zh-CN'))}</small></div></header>
-<main><h1>测试报告</h1>
+<main><h1>${accountReport ? '账号改密报告' : '测试报告'}</h1>
 <p class="meta">${escape(view.kind)}${view.source ? ' · ' + escape(view.source) : ''}${view.decisionStrategy ? ' · 决策策略：' + escape({ 'model-first': '模型优先', fallback: '按需兜底', off: '关闭模型' }[view.decisionStrategy] || view.decisionStrategy) : ''}${view.provider && view.decisionStrategy !== 'off' ? ' · 模型：' + escape(view.provider) : ''}</p>
 <div class="overview"><section class="verdict ${verdict.level}"><h2>${escape(verdict.text)}</h2>
-<ul class="signals">${signals.map((s) => `<li class="${s.level}">${escape(s.text)}</li>`).join('')}</ul></section>
-<div class="stats">${stat('运行总耗时', duration(view.durationMs), '')}${stat('用例', assessment.total, '')}${stat('通过', assessment.passed, 'pass')}${stat('失败', assessment.failed, 'fail')}${assessment.flaky ? stat('不稳定', assessment.flaky, 'blocked') : ''}${assessment.skipped ? stat('跳过', assessment.skipped, '') : ''}${stat('阻断/未完成', assessment.blocked, 'blocked')}${stat('未验证预期', assessment.unverified, 'unverified')}</div></div>
+<ul class="signals">${signalMarkup}</ul></section>
+<div class="stats">${accountReport && !Number.isFinite(view.durationMs) ? '' : stat('运行总耗时', duration(view.durationMs), '')}${stat(accountReport ? '账号' : '用例', assessment.total, '')}${stat('通过', assessment.passed, 'pass')}${stat('失败', assessment.failed, 'fail')}${assessment.flaky ? stat('不稳定', assessment.flaky, 'blocked') : ''}${assessment.skipped ? stat('跳过', assessment.skipped, '') : ''}${stat('阻断/未完成', assessment.blocked, 'blocked')}${accountReport ? '' : stat('未验证预期', assessment.unverified, 'unverified')}</div></div>
 ${view.error?.screenshot && !view.cases.some((c) => c.screenshot === view.error.screenshot) ? `<section class="run-evidence final"><h3>运行失败时的页面</h3>${screenshotButton(view.error.screenshot, '运行失败时的页面')}</section>` : ''}
 ${view.externalReport ? `<p>Playwright 原始报告：<a href="${href(view.externalReport)}">${escape(view.externalReport)}</a></p>` : ''}
-<h2 class="section-title">用例</h2>
+<h2 class="section-title">${accountReport ? '账号结果' : '用例'}</h2>
 ${requestFilter(caseMarkup)}
 ${caseMarkup || '<p>没有用例结果。</p>'}
 <h2 class="section-title">本目录文件</h2><div class="resources"><ul class="file-list">${links}</ul>
@@ -640,7 +685,11 @@ export function renderSummary(view, assessment) {
         '',
         `${view.kind}${view.source ? '：' + view.source : ''}`,
         '',
-        ...assessment.signals.map((s) => `- ${s.text}`),
+        ...assessment.signals.map((s) =>
+            s.accounts
+                ? `- ${escape(s.text)}\n  ${s.accounts.map((a) => escape(a.title)).join('、')}`
+                : `- ${s.text}`,
+        ),
         '',
         [
             `通过 ${assessment.passed}`,
@@ -651,7 +700,9 @@ export function renderSummary(view, assessment) {
             `共 ${assessment.total}。`,
         ].join('，'),
         '',
-        '|编号|用例|结果|原因|证据|',
+        view.kind === PASSWORD_CHANGE_REPORT
+            ? '|编号|账号|结果|原因|证据|'
+            : '|编号|用例|结果|原因|证据|',
         '|---|---|---|---|---|',
         ...view.cases.map(
             (c) =>

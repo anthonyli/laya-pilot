@@ -3,6 +3,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { writePrivateJson } from './run-state.mjs';
 import { waitForReady, switchLanguage } from './readiness.mjs';
+import { loginAccountName, loginButtonName } from './login-form.mjs';
 import { registerSecret } from './diagnostics.mjs';
 import { loadLoginCredentials, saveLoginCredentials } from './credentials.mjs';
 
@@ -33,14 +34,12 @@ async function submitLogin(page, config, credentials, readSecret, chooseTarget) 
     if (!credentials?.recipe)
         await switchLanguage(page, config.language === 'auto' ? 'zh-CN' : config.language);
     const attemptedUrl = page.url();
-    const accountName =
-        /^(?:(?:请输入|请填写)\s*)?(?:登录)?(?:账号|账户|用户名|邮箱)$|^(?:(?:enter|input)\s+(?:the\s+)?)?(?:(?:login|sign in)\s+)?(?:account|username|user name|email)$/i;
     const recipe = credentials?.recipe;
     let account =
         loginLocator(page, recipe?.account) ||
         page
-            .getByRole('textbox', { name: accountName })
-            .or(page.getByPlaceholder(accountName))
+            .getByRole('textbox', { name: loginAccountName })
+            .or(page.getByPlaceholder(loginAccountName))
             .filter({ visible: true });
     if ((await account.count()) !== 1 && chooseTarget)
         account = (await chooseTarget('账号 Account Username', 'fill')).locator;
@@ -65,9 +64,7 @@ async function submitLogin(page, config, credentials, readSecret, chooseTarget) 
         const passwordInput = await bind(passwords);
         let login =
             loginLocator(page, recipe?.submit) ||
-            page
-                .getByRole('button', { name: /^(登\s*录|login|log in|sign in)$/i })
-                .filter({ visible: true });
+            page.getByRole('button', { name: loginButtonName }).filter({ visible: true });
         if (
             (await login.count()) !== 1 &&
             chooseTarget &&
@@ -255,6 +252,8 @@ export async function ensureAuthentication(page, config, readSecret, chooseTarge
         if (config.authCheck) {
             const marker = page.locator(config.authCheck);
             await marker.waitFor({ state: 'visible', timeout: config.pageTimeout });
+            if (new URL(page.url()).origin !== new URL(config.url).origin) throw Error('认证标记不在当前项目站点。');
+            return restored ? 'reused' : 'verified';
         }
         return restored ? 'reused' : 'not-required';
     }

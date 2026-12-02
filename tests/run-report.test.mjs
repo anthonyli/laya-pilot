@@ -181,6 +181,46 @@ test('latest report stays with a copied or moved project and preserves external 
     assert.equal(JSON.parse(await fs.readFile(latest(moved), 'utf8')).directory, external);
 });
 
+test('managed password reports group failed and blocked accounts by stage and reason', async (t) => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'laya-password-report-'));
+    t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+    const results = [
+        { id: '1', title: '<A>', status: '失败', category: '账号登录', reason: 'KB 返回 <拒绝>。' },
+        { id: '2', title: 'B', status: '失败', category: '账号登录', reason: 'KB 返回 <拒绝>。' },
+        { id: '3', title: 'C', status: '阻断', category: '项目预检', reason: '目录未响应。' },
+        { id: '4', title: 'D', status: '通过', reason: '已确认。' },
+    ];
+    for (const [name, meta, managed] of [
+        ['tagged', { kind: 'managed-password-change', input: '测试系统改密' }, true],
+        ['legacy', { input: 'KB 首次登录改密' }, true],
+        ['ordinary', { input: '其他用例.xlsx' }, false],
+    ]) {
+        const out = path.join(cwd, name);
+        await fs.mkdir(out);
+        await fs.writeFile(path.join(out, 'results.json'), JSON.stringify({ ...meta, results }));
+        await finalizeRun(out, cwd);
+        const html = await fs.readFile(path.join(out, 'index.html'), 'utf8');
+        const overview = html.slice(
+            html.indexOf('<div class="overview">'),
+            html.indexOf('<div class="stats">'),
+        );
+        if (!managed) {
+            assert.match(html, /<h1>测试报告<\/h1>/);
+            assert.doesNotMatch(overview, /目录未响应|affected-accounts/);
+            continue;
+        }
+        assert.match(html, /<h1>账号改密报告<\/h1>/);
+        assert.match(overview, /2 个账号失败（账号登录）。KB 返回 &lt;拒绝&gt;。/);
+        assert.match(overview, /<a href="#case-1">&lt;A&gt;<\/a>、<a href="#case-2">B<\/a>/);
+        assert.match(overview, /1 个账号被阻断（项目预检）。目录未响应。/);
+        assert.match(overview, /<a href="#case-3">C<\/a>/);
+        assert.doesNotMatch(overview, /#case-4|<拒绝>|<A>/);
+        assert.equal(overview.match(/目录未响应。/g)?.length, 1);
+        const markdown = await fs.readFile(path.join(out, 'summary.md'), 'utf8');
+        assert.match(markdown, /2 个账号失败（账号登录）。KB 返回 &lt;拒绝&gt;。\n  &lt;A&gt;、B/);
+    }
+});
+
 test(
     'report opens the project latest and can still open a specific run',
     { skip: process.platform === 'win32' },

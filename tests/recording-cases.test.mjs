@@ -3,7 +3,11 @@ import test from 'node:test';
 import { describe, lines } from '../scripts/lib/language.mjs';
 import { stepDiagnostic } from '../scripts/lib/case-diagnostics.mjs';
 import { Engine } from '../scripts/lib/engine.mjs';
-import { generateRecordedCases, restoreRecordedCase } from '../scripts/lib/recording-cases.mjs';
+import {
+    generateRecordedCases,
+    recordingReadiness,
+    restoreRecordedCase,
+} from '../scripts/lib/recording-cases.mjs';
 
 const splitCases = (recording) => generateRecordedCases(recording, { splitCases: true });
 
@@ -405,4 +409,56 @@ test('names the online form for its opening action in new and existing recording
     }
     const justOK = { ...old, steps: '在弹窗中点击「OK」按钮' };
     assert.equal(restoreRecordedCase(justOK, url).title, justOK.title);
+});
+
+test('password purposes survive split and ordered exports without persisting field values', () => {
+    const fields = [
+        { position: 1, count: 2, purpose: 'new', source: 'user' },
+        { position: 2, count: 2, purpose: 'confirm', source: 'model' },
+        { position: 1, count: 1, purpose: 'unknown', source: 'review' },
+    ];
+    const recording = {
+        url,
+        actions: fields.map((field) => ({
+            kind: 'unsupported',
+            reason: '密码用途待确认。',
+            passwordField: { ...field, value: 'must-not-be-exported' },
+        })),
+    };
+    for (const splitCases of [true, false]) {
+        const { cases } = generateRecordedCases(recording, { splitCases });
+        const c = cases[0];
+        const data = JSON.parse(c.data);
+        const steps = lines(c.steps);
+        const metadata = data.recordedPasswordFields;
+        assert.deepEqual(
+            metadata.map(({ step, ...field }) => field),
+            fields,
+        );
+        assert.deepEqual(
+            metadata.map(({ step }) => steps[step - 1]),
+            [
+                '在当前表单的第 1 个密码框中手动输入新密码（共 2 个密码框）',
+                '在当前表单的第 2 个密码框中手动输入确认密码（共 2 个密码框）',
+                '待补录：密码用途待确认。',
+            ],
+        );
+        assert.doesNotMatch(JSON.stringify(cases), /must-not-be-exported/);
+    }
+});
+
+test('separates independent playable cases from unresolved actions and their dependents', () => {
+    const cases = [
+        { id: 'A', steps: '1. 点击「打开」按钮\n2. 待补录：用途待确认。' },
+        { id: 'B', steps: '1. 点击「下一页」按钮', data: '{"recordedScene":{"previous":"A"}}' },
+        { id: 'C', steps: '1. 在当前表单的第 1 个密码框中手动输入新密码（共 1 个密码框）' },
+    ];
+    assert.deepEqual(recordingReadiness(cases), {
+        total: 3,
+        ready: 1,
+        drafts: [
+            { id: 'A', steps: [2] },
+            { id: 'B', steps: [], dependsOn: 'A' },
+        ],
+    });
 });

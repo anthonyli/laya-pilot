@@ -162,7 +162,7 @@ export class BrowserDiagnostics {
                 detail: safeText(response.statusText(), 160),
                 step: attribution.step,
             });
-            if (owner && event && /json/i.test(response.headers()['content-type'] || '')) {
+            if (owner && !owner.privateFields && event && /json/i.test(response.headers()['content-type'] || '')) {
                 const pending = Promise.race([
                     response.text(),
                     new Promise((resolve) => setTimeout(() => resolve(''), 700)),
@@ -215,15 +215,20 @@ export class BrowserDiagnostics {
             ...event,
             step: event.step ?? owner.step ?? null,
         };
+        if (owner.privateFields) {
+            if (saved.detail) saved.detail = '密码用例已省略页面和接口返回的原文。';
+            if (saved.url) delete saved.url;
+        }
         owner.events.push(saved);
         return saved;
     }
     /** `carry` hands over what the startup navigation observed when the case reuses that page. */
-    begin(id, carry = null) {
+    begin(id, carry = null, { privateFields = false } = {}) {
         if (this.active) throw Error('上一条用例的错误收集尚未结束');
         this.active = {
             id,
             events: [...(carry?.events ?? [])],
+            privateFields,
             pending: [],
             step: null,
             apiRequests: carry?.apiRequests ?? 0,

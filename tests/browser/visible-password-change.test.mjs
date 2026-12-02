@@ -1,0 +1,359 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { writeRecordedCases } from '../../scripts/lib/recorded-excel.mjs';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { Engine } from '../../scripts/lib/engine.mjs';
+import { setReplayPasswordSource } from '../../scripts/lib/interactive-replay.mjs';
+import { recordedPasswordStep } from '../../scripts/lib/recording-cases.mjs';
+
+function recorded(url, roles, button) {
+    const fields = roles.map((purpose, i) => ({
+        step: i + 1,
+        position: i + 1,
+        count: roles.length,
+        purpose,
+        source: 'rule',
+    }));
+    return {
+        id: 'REC-001',
+        key: '测试用例:2',
+        sheet: '测试用例',
+        row: 2,
+        title: '安全设置',
+        url,
+        data: JSON.stringify({ recordedPasswordFields: fields }),
+        preconditions: '',
+        steps: [
+            ...fields.map((field) => recordedPasswordStep({ passwordField: field })),
+            `点击「${button}」按钮`,
+        ].join('\n'),
+        expected: '已到达录制页面「' + new URL('/done', url).href + '」',
+    };
+}
+
+async function setup(t) {
+    const out = await fs.mkdtemp(path.join(os.tmpdir(), 'visible-password-change-'));
+    const requests = [];
+    const pages = new Map();
+    const server = http.createServer(async (req, res) => {
+        if (req.url === '/done' && req.method === 'POST') {
+            let body = '';
+            for await (const chunk of req) body += chunk;
+            requests.push(Object.fromEntries(new URLSearchParams(body)));
+        }
+        res.writeHead(200, { 'content-type': 'text/html;charset=utf-8' }).end(
+            pages.get(req.url) || '<h1>Account updated</h1><button>Back to profile</button>',
+        );
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const browser = await chromium.launch();
+    t.after(async () => {
+        setReplayPasswordSource(null);
+        await browser.close();
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+        await fs.rm(out, { recursive: true, force: true });
+    });
+    async function run(page, row, setup) {
+        page.setDefaultTimeout(1800);
+        const engine = new Engine(
+            page,
+            {},
+            {
+                out,
+                url: row.url,
+                data: {},
+                origins: [origin],
+                runId: 'fixture',
+                maxSteps: 8,
+                pageTimeout: 2400,
+                delay: 0,
+                randomText: true,
+                headless: false,
+                allowWrite: true,
+                authenticated: true,
+                privatePasswordRow: row.key,
+                ...setup,
+            },
+        );
+        return engine.runCase(row);
+    }
+    return { browser, requests, pages, origin, run, out };
+}
+
+test('a visible authenticated settings recording fills the private current and replacement once each', async (t) => {
+    const { browser, requests, pages, origin, run } = await setup(t);
+    pages.set(
+        '/member/settings',
+        '<form method="post" action="/done"><label>Existing PIN<input name="old" type="password"></label><label>Replacement<input name="new" type="password"></label><label>Repeat<input name="repeat" type="password"></label><button>Apply credential</button></form>',
+    );
+    const prompted = [];
+    const row = recorded(
+        origin + '/member/settings',
+        ['current', 'new', 'confirm'],
+        'Apply credential',
+    );
+    setReplayPasswordSource(({ origin: site, rowKey, binding }) => {
+        assert.equal(site, origin);
+        assert.equal(rowKey, row.key);
+        prompted.push(binding);
+        return binding === 'currentPassword' ? 'old-private-value' : 'new-private-value';
+    });
+    const result = await run(await browser.newPage(), row);
+    assert.equal(result.status, '通过', result.reason);
+    assert.deepEqual(prompted, ['currentPassword', 'newPassword']);
+    assert.deepEqual(requests, [
+        { old: 'old-private-value', new: 'new-private-value', repeat: 'new-private-value' },
+    ]);
+    assert.doesNotMatch(JSON.stringify(result), /private-value/);
+});
+
+test('a different two-field form reuses the private new password the user enters in the site once', async (t) => {
+    const { browser, requests, pages, origin, run } = await setup(t);
+    pages.set(
+        '/preferences/security',
+        '<h1>修改凭据</h1><form action="/done" method="post"><section><input aria-label="替换口令" type="password" name="a"></section><div><input type="password" name="b" aria-label="再次确认"></div><input type="submit" value="更新访问口令"></form>',
+    );
+    const row = recorded(origin + '/preferences/security', ['new', 'confirm'], '更新访问口令');
+    const page = await browser.newPage();
+    const result = run(page, row, { privatePasswordRow: null });
+    await page.getByRole('button', { name: '已填写，继续' }).waitFor({ timeout: 6000 });
+    await page.getByLabel('替换口令').fill('fixture-replacement');
+    await page.getByRole('button', { name: '已填写，继续' }).click();
+    const finished = await result;
+    assert.equal(finished.status, '通过', finished.reason);
+    assert.deepEqual(requests, [{ a: 'fixture-replacement', b: 'fixture-replacement' }]);
+    assert.doesNotMatch(JSON.stringify(finished), /fixture-replacement/);
+});
+
+test('ambiguous and foreign password forms are blocked before obtaining a private value', async (t) => {
+    const { browser, pages, origin, run, requests } = await setup(t);
+    const fields = '<input type=password><input type=password>';
+    pages.set('/ambiguous', `<form>${fields}<button>Rotate</button></form><form>${fields}</form>`);
+    pages.set(
+        '/foreign',
+        `<form action="https://unrelated.invalid/post">${fields}<button>Rotate</button></form>`,
+    );
+    let asked = 0;
+    for (const route of ['/ambiguous', '/foreign']) {
+        setReplayPasswordSource(() => {
+            asked++;
+            return 'unused-secret';
+        });
+        const result = await run(
+            await browser.newPage(),
+            recorded(origin + route, ['new', 'confirm'], 'Rotate'),
+        );
+        assert.notEqual(result.status, '通过');
+        assert.match(result.reason, /无法唯一定位|不属于当前项目/);
+    }
+    assert.equal(asked, 0);
+    assert.deepEqual(requests, []);
+});
+
+test('public Excel replay honors the authenticated visible marker and keeps echoed validation text out of failure artifacts', async (t) => {
+    const { pages, origin, out, requests } = await setup(t);
+    pages.set('/dashboard', '<button id="signed-in">My profile</button>');
+    pages.set(
+        '/rotation',
+        '<form action="/done" method="post"><input type="password" name="a"><input type="password" name="b"><button>Renew</button></form>',
+    );
+    const secret = randomUUID();
+    pages.set(
+        '/done',
+        '<h1>My profile</h1><button>Back</button><script>console.error(' +
+            JSON.stringify(secret) +
+            ')</script>',
+    );
+    const row = recorded(origin + '/rotation', ['new', 'confirm'], 'Renew');
+    row.expected += '\n浏览器未出现脚本、控制台或崩溃错误';
+    const python =
+        process.env.LAYA_TEST_PYTHON ||
+        process.env.LAYA_PYTHON ||
+        fileURLToPath(new URL('../../.venv/bin/python', import.meta.url));
+    const workbook = path.join(out, 'rotation.xlsx');
+    await writeRecordedCases([row], workbook, python, [row.url, origin + '/done']);
+    const hook = path.join(out, 'visible-host.mjs');
+    const source = new URL('../../scripts/lib/interactive-replay.mjs', import.meta.url).href;
+    // Simulate the operator-supplied desktop host without passing its test value on the command line.
+    await fs.writeFile(
+        hook,
+        `import {setReplayLoginPrompt,setReplayPasswordSource} from ${JSON.stringify(source)};
+setReplayLoginPrompt(({phase})=>{if (["sso-pending","requested"].includes(phase)) return false; throw Error("unexpected login prompt: "+phase);});
+setReplayPasswordSource(({binding})=>binding==="newPassword" ? ${JSON.stringify(secret)} : null);`,
+    );
+    const report = path.join(out, 'report');
+    const cli = fileURLToPath(new URL('../../bin/fa.mjs', import.meta.url));
+    const env = {
+        ...process.env,
+        LAYA_HOME: out,
+        NODE_OPTIONS: '--import=' + JSON.stringify(hook),
+    };
+    delete env.TEST_USER;
+    delete env.TEST_PASSWORD;
+    const run = promisify(execFile)(
+        process.execPath,
+        [
+            cli,
+            'replay',
+            workbook,
+            '--headed',
+            '--url',
+            origin + '/dashboard',
+            '--auth-check',
+            '#signed-in',
+            '--cases',
+            row.id,
+            '--python',
+            python,
+            '--allow-write',
+            '--decision-strategy',
+            'off',
+            '--lazy-model',
+            '--out',
+            report,
+            '--delay',
+            '0',
+            '--page-timeout',
+            '3000',
+        ],
+        { env, cwd: out, timeout: 30000 },
+    );
+    await assert.rejects(run, (error) => {
+        assert.equal(error.code, 1);
+        assert.ok(!(error.stdout + error.stderr).includes(secret));
+        return true;
+    });
+    const data = JSON.parse(await fs.readFile(path.join(report, 'results.json'), 'utf8'));
+    assert.deepEqual(
+        requests,
+        [{ a: secret, b: secret }],
+        data.error?.message || data.results[0]?.reason,
+    );
+    assert.equal(data.results[0]?.status, '失败');
+    assert.ok(data.results[0].browser_events.some((e) => e.kind === 'console'));
+    const files = await fs.readdir(report, { recursive: true, withFileTypes: true });
+    for (const f of files.filter((f) => f.isFile())) {
+        assert.ok(
+            !/\.(?:png|jpg|zip)$/.test(f.name),
+            'Sensitive failed case saved an image or trace',
+        );
+        assert.ok(
+            !(await fs.readFile(path.join(f.parentPath, f.name))).includes(secret),
+            'Private input in ' + f.name,
+        );
+    }
+});
+
+test('a recorded settings dialog owns its submit and fields even when the page behind it has identical controls', async (t) => {
+    const { pages, origin, requests, browser, run } = await setup(t);
+    const url = origin + '/fr/profile';
+    const fields =
+        '<input name="a" type=password><input name="b" type=password><button>Appliquer</button>';
+    pages.set(
+        '/fr/profile',
+        `<button onclick="document.querySelector('dialog').show()">Sécurité</button><form>${fields}</form>
+      <dialog aria-label="Paramètres"><form action="/done" method="post">${fields}</form></dialog>`,
+    );
+    const row = recorded(url, ['new', 'confirm'], 'Appliquer');
+    const data = JSON.parse(row.data);
+    for (const f of data.recordedPasswordFields) f.step++;
+    data.recordedPasswordFormOpeners = [
+        { step: 1, kind: 'dialog', fromUrl: url, url, dialog: 'Paramètres' },
+    ];
+    row.data = JSON.stringify(data);
+    row.steps =
+        '点击「Sécurité」按钮\n' +
+        row.steps.replace('点击「Appliquer」按钮', '在弹窗中点击「Appliquer」按钮');
+    const page = await browser.newPage();
+    const execution = run(page, row, { privatePasswordRow: null });
+    await page.getByRole('button', { name: '已填写，继续' }).waitFor({ timeout: 6000 });
+    await page
+        .getByRole('dialog', { name: 'Paramètres' })
+        .locator('input')
+        .first()
+        .fill('mot-de-passe-test');
+    await page.getByRole('button', { name: '已填写，继续' }).click();
+    const result = await execution;
+    assert.equal(result.status, '通过', result.reason);
+    assert.deepEqual(requests, [{ a: 'mot-de-passe-test', b: 'mot-de-passe-test' }]);
+});
+
+test('first-login replay binds the selected account and asks the operator only for the initial credential', async (t) => {
+    const { browser, pages, origin, run, requests } = await setup(t);
+    const url = origin + '/join/company';
+    pages.set(
+        '/join/company',
+        `<form id="sign"><input placeholder="Numéro de membre" name="identity"><input type="password" name="initial"><button>Accéder</button></form>
+      <template><form method="post" action="/done"><input type=password name="nouveau"><input type=password name="copie"><button>Choisir</button></form></template>
+      <script>sign.onsubmit=e=>{e.preventDefault(); if(sign.identity.value==='selected-test-member' && sign.initial.value==='local-fixture-initial')
+         sign.replaceWith(document.querySelector('template').content.cloneNode(true));}</script>`,
+    );
+    const row = recorded(url, ['new', 'confirm'], 'Choisir');
+    const fields = JSON.parse(row.data).recordedPasswordFields.map((f) => ({
+        ...f,
+        step: f.step + 3,
+    }));
+    const current = { step: 2, purpose: 'current', position: 1, count: 1, source: 'user' };
+    row.data = JSON.stringify({ recordedPasswordFields: [current, ...fields] });
+    row.steps = [
+        '在「Numéro de membre」输入框中输入「recorded-member」',
+        recordedPasswordStep({ passwordField: current }),
+        '点击「Accéder」按钮',
+        row.steps,
+    ].join('\n');
+    const keys = [];
+    setReplayPasswordSource(({ binding }) => {
+        keys.push(binding);
+        return 'once-provided-replacement';
+    });
+    const page = await browser.newPage();
+    const result = run(page, row, {
+        freshSession: true,
+        authenticated: false,
+        replayLoginUser: 'selected-test-member',
+    });
+    await page.getByRole('button', { name: '已填写，继续' }).waitFor({ timeout: 6000 });
+    assert.equal(
+        await page.getByPlaceholder('Numéro de membre').inputValue(),
+        'selected-test-member',
+    );
+    await page.locator('#sign input[type=password]').fill('local-fixture-initial');
+    await page.getByRole('button', { name: '已填写，继续' }).click();
+    const finished = await result;
+    assert.equal(finished.status, '通过', finished.reason);
+    assert.deepEqual(keys, ['newPassword']);
+    assert.deepEqual(requests, [
+        { nouveau: 'once-provided-replacement', copie: 'once-provided-replacement' },
+    ]);
+});
+
+test('a supplied replacement for an unverified profile session blocks before prompting or retrieving it', async (t) => {
+    const { browser, pages, origin, run, requests } = await setup(t);
+    pages.set(
+        '/profile',
+        '<form method="post" action="/done"><input type=password><input type=password><button>Save</button></form>',
+    );
+    let reads = 0;
+    setReplayPasswordSource(() => {
+        reads++;
+        return 'never-used';
+    });
+    const page = await browser.newPage();
+    const result = await run(page, recorded(origin + '/profile', ['new', 'confirm'], 'Save'), {
+        authenticated: false,
+    });
+    assert.match(result.reason, /尚未验证当前网页的登录态/);
+    assert.equal(reads, 0);
+    assert.deepEqual(requests, []);
+    assert.equal(await page.getByRole('button', { name: '已填写，继续' }).count(), 0);
+});

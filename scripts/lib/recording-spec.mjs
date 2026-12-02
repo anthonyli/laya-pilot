@@ -1,3 +1,4 @@
+import { textControlSelector } from './recorded-custom-click.mjs';
 import { replayTabs } from './replay-tabs.mjs';
 import { installClickTasks, trackClickRequests } from './click-requests.mjs';
 import { recordedReviewPrefix, replayData } from './language.mjs';
@@ -20,7 +21,8 @@ import {
     onlyExpandedSelect,
     selectSelectors,
 } from './recorded-select.mjs';
-import { recordedCreateActions } from './recording-cases.mjs';
+import { passwordFormGroups, waitForRecordedPassword } from './recorded-password-input.mjs';
+import { recordedCreateActions, recordedPasswordStep } from './recording-cases.mjs';
 import {
     readCreateState,
     compareCreateStates,
@@ -70,6 +72,8 @@ function recordedLocator(target, ui, randomOption = false) {
         scope += `.locator(${JSON.stringify(ui.dialog)}).filter({ visible: true })`;
     }
     if (target.rowAmbiguous) return null;
+    if (target.locator === 'customText')
+        return `${scope}.getByText(${name}, ${exact}).and(${scope}.locator(${JSON.stringify(textControlSelector)})).filter({ visible: true })`;
     if (target.locator === 'labelledButton')
         return `${scope}.getByRole('button', { name: ${name}, exact: true }).and(${scope}.getByLabel(${name}, ${exact}))`;
     if (target.locator === 'fieldSelect')
@@ -196,10 +200,22 @@ export function renderRecordingSpec(recording, channel) {
             declaredIconName.toString(),
             findNamedIcon.toString(),
         );
+    const manualPasswords = recording.actions.filter(recordedPasswordStep);
+    if (manualPasswords.length)
+        statements.push(
+            passwordFormGroups.toString(),
+            waitForRecordedPassword.toString(),
+            "test.use({ trace: 'off', video: 'off', screenshot: 'off' });",
+        );
     const multiTab = recording.actions.some((action) => action.kind === 'switchTab');
     if (multiTab) statements.push(replayTabs.toString());
     if (channel) statements.push(`test.use({ channel: ${JSON.stringify(channel)} });`);
     statements.push('', "test('录制用例', async ({ page }, testInfo) => {");
+    if (manualPasswords.length)
+        statements.push(
+            "    if (testInfo.project.use.headless !== false) throw new Error('密码步骤需要可见窗口，请使用 --headed 回放。');",
+            `    test.setTimeout(testInfo.timeout + ${manualPasswords.length} * 300000);`,
+        );
     if (multiTab) statements.push('    const selectTab = replayTabs(page);');
     if (usesCreatedRow) statements.push('    let createdRecord;');
     if (measured)
@@ -228,7 +244,7 @@ export function renderRecordingSpec(recording, channel) {
         const action = recording.actions[index];
         if (measured) {
             const label = '步骤 ' + (index + 1);
-            const text = action.target?.name || action.kind;
+            const text = recordedPasswordStep(action) || action.target?.name || action.kind;
             statements.push(
                 '    current = ' +
                     JSON.stringify({ label, text, recordedRequests: action.clickRequests }) +
@@ -236,6 +252,13 @@ export function renderRecordingSpec(recording, channel) {
                 '    clickSteps.push(current);',
                 '    followup = undefined;',
             );
+        }
+        if (recordedPasswordStep(action)) {
+            const { position, count, purpose } = action.passwordField;
+            statements.push(
+                `    await waitForRecordedPassword(page, ${position}, ${count}, ${JSON.stringify(purpose)});`,
+            );
+            continue;
         }
         if (action.kind === 'switchTab') {
             statements.push(
