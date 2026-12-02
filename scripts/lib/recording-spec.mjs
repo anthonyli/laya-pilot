@@ -1,4 +1,4 @@
-import { textControlSelector } from './recorded-custom-click.mjs';
+import { textControlSelector, matchRowControl, findRowControl } from './recorded-custom-click.mjs';
 import { replayTabs } from './replay-tabs.mjs';
 import { installClickTasks, trackClickRequests } from './click-requests.mjs';
 import { recordedReviewPrefix, replayData } from './language.mjs';
@@ -72,6 +72,8 @@ function recordedLocator(target, ui, randomOption = false) {
         scope += `.locator(${JSON.stringify(ui.dialog)}).filter({ visible: true })`;
     }
     if (target.rowAmbiguous) return null;
+    if (target.locator === 'rowControl')
+        return `(await findRowControl(page, ${JSON.stringify(target.rowControl)}, 8000))`;
     if (target.locator === 'customText')
         return `${scope}.getByText(${name}, ${exact}).and(${scope}.locator(${JSON.stringify(textControlSelector)})).filter({ visible: true })`;
     if (target.locator === 'labelledButton')
@@ -116,6 +118,8 @@ export function renderRecordingSpec(recording, channel) {
     const ui = resolveUiAdapters(recording.uiAdapters);
     const selectMarkup = selectSelectors(ui);
     const statements = ["const { test, expect } = require('playwright/test');"];
+    if (recording.actions.some((a) => a.target?.locator === 'rowControl'))
+        statements.push(matchRowControl.toString(), findRowControl.toString());
     const measured = recording.actions.some((a) => Array.isArray(a.clickRequests));
     if (measured)
         statements.push(

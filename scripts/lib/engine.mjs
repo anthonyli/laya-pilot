@@ -1,4 +1,4 @@
-import { textControlSelector } from './recorded-custom-click.mjs';
+import { textControlSelector, findRowControl } from './recorded-custom-click.mjs';
 import { loadLoginCredentials } from './credentials.mjs';
 import { authRoute } from './recording-auth.mjs';
 import { waitForRecordedPassword } from './recorded-password-input.mjs';
@@ -378,6 +378,7 @@ export class Engine {
             ordinal,
             scope,
             recordedRole,
+            rowControl,
             field,
             iconClass,
             role,
@@ -557,6 +558,14 @@ export class Engine {
                         container,
                     );
                     await locator.waitForElementState('visible', { timeout });
+                } else if (recordedRole === 'rowControl') {
+                    if (this.exactRecord)
+                        throw new Halt('记录操作范围不明确', '当前步骤已指定独立的目标行。');
+                    locator = await findRowControl(
+                        this.page,
+                        { ...rowControl, name: actual },
+                        timeout,
+                    );
                 } else if (recordedRole === 'customText') {
                     locator = container
                         .getByText(actual, { exact: true })
@@ -810,7 +819,11 @@ export class Engine {
             } else await this.ready(selected === 'matched' ? 0 : undefined);
             return found.control;
         } finally {
-            if (['fieldOption', 'option', 'namedIcon', 'namedNavIcon'].includes(recordedRole))
+            if (
+                ['fieldOption', 'option', 'namedIcon', 'namedNavIcon', 'rowControl'].includes(
+                    recordedRole,
+                )
+            )
                 await found.locator.dispose();
         }
     }

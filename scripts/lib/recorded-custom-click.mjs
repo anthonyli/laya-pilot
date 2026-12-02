@@ -24,3 +24,71 @@ export function watchPasswordVisibility(clicked, isPassword, confirm) {
     // Restrict the evidence to the click dispatch and its synchronous render/microtasks.
     setTimeout(() => observer.disconnect(), 0);
 }
+
+// Serialized into the recorder and standalone specs. Return the same interactive
+// ancestor for a click on its label, nested markup, or the path inside an SVG.
+export function matchRowControl(spec, clicked) {
+    const rowSelector = 'tr,[role=row]';
+    function ownerOf(start, row) {
+        let pointerOwner = null;
+        for (let el = start; el && el !== row; el = el.parentElement) {
+            if (el.matches('td,th,[role=cell],[role=gridcell],[role=rowheader]')) break;
+            if (el.matches('input,select,textarea,[contenteditable=true]')) return null;
+            const pointer = getComputedStyle(el).cursor === 'pointer';
+            if (
+                el.matches(
+                    'button,a[href],[role=button],[role=link],[onclick],[tabindex]:not([tabindex^="-"])',
+                ) ||
+                (pointer && el.matches('a,[aria-label],[title]'))
+            )
+                return el;
+            if (pointer && getComputedStyle(el.parentElement).cursor !== 'pointer')
+                pointerOwner = el;
+        }
+        return pointerOwner;
+    }
+
+    // Look up the owner in all visible instances of this row. Fixed-column tables
+    // can render a second copy of the row without a second copy of the control.
+    if (clicked) return ownerOf(clicked, clicked.closest(rowSelector));
+    const visible = (el) =>
+        el.getClientRects().length &&
+        getComputedStyle(el).visibility === 'visible' &&
+        !el.closest('[aria-hidden=true],[inert]');
+    const clean = (s) => (s || '').trim().replace(/\s+/g, ' ');
+    let cellRows = 0;
+    const matches = new Set();
+    for (const row of document.querySelectorAll(rowSelector)) {
+        const identity =
+            spec.key === 'cell'
+                ? [...row.children].some(
+                      (cell) =>
+                          cell.matches(
+                              'td,th[scope=row],[role=rowheader],[role=cell],[role=gridcell]',
+                          ) &&
+                          visible(cell) &&
+                          clean(cell.innerText) === spec.value,
+                  )
+                : row.getAttribute(spec.key) === spec.value;
+        if (!identity || !visible(row)) continue;
+        if (spec.key === 'cell' && ++cellRows > 1) return null;
+        const candidates = spec.by === 'text' ? '*' : '[' + spec.by + ']';
+        for (const el of row.querySelectorAll(candidates)) {
+            if (el.closest(rowSelector) !== row) continue;
+            if (clean(spec.by === 'text' ? el.innerText : el.getAttribute(spec.by)) !== spec.name)
+                continue;
+            if (
+                visible(el) &&
+                ownerOf(el, row) === el &&
+                !el.closest(':disabled,[aria-disabled=true]')
+            )
+                matches.add(el);
+            if (matches.size > 1) return null;
+        }
+    }
+    return matches.size === 1 ? [...matches][0] : null;
+}
+
+export async function findRowControl(page, spec, timeout) {
+    return (await page.waitForFunction(matchRowControl, spec, { timeout })).asElement();
+}

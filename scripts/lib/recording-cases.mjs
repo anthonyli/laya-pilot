@@ -238,6 +238,13 @@ function actionStep(action, row, values, replacements) {
     if (action.kind === 'check' || action.kind === 'uncheck')
         return [`${action.kind === 'check' ? '勾选' : '取消勾选'}「${name}」复选框`];
     if (action.kind !== 'click') return null;
+    if (action.target.locator === 'rowControl') {
+        const { key, value, by } = action.target.rowControl;
+        if (!workbookText(value)) return null;
+        const identity = key === 'cell' ? '含单元格' : `行标识 ${key} 为`;
+        const label = { text: '文本', 'aria-label': '标签', title: '标题' }[by];
+        return [`在${identity}「${value}」的记录中点击${label}为「${name}」的控件`];
+    }
     if (action.target.locator === 'customText') return [`点击文本为「${name}」的自定义控件`];
     if (action.target.locator === 'labelledButton')
         return [

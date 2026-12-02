@@ -18,7 +18,11 @@ import {
     resolvePasswordField,
 } from './recording-password-fields.mjs';
 import { passwordFormGroups } from './recorded-password-input.mjs';
-import { textControlSelector, watchPasswordVisibility } from './recorded-custom-click.mjs';
+import {
+    textControlSelector,
+    watchPasswordVisibility,
+    matchRowControl,
+} from './recorded-custom-click.mjs';
 import { randomBytes } from 'node:crypto';
 import { resolveUiAdapters, validateUiAdapterSelectors } from './ui-adapters.mjs';
 import { selectOptionName } from './ui-adapter-select.mjs';
@@ -92,6 +96,7 @@ function installRecorder(
     passwordSignals,
     passwordFormGroups,
     watchPasswordVisibility,
+    matchRowControl,
 ) {
     if (location.origin !== origin || globalThis[snapshotKey]) return;
     const actionControls =
@@ -878,6 +883,42 @@ function installRecorder(
                 .map((el) => text(el.getAttribute('aria-label') || el.textContent)),
         });
     }
+    function rowClick(clicked) {
+        const row = clicked.closest(rowSelector);
+        if (!row || !row.closest(tableSelector)) return null;
+        const owner = matchRowControl(null, clicked);
+        if (!owner || owner.closest(':disabled,[aria-disabled=true]')) return null;
+        const by =
+            ['aria-label', 'title'].find((attr) => owner.getAttribute(attr)?.trim()) || 'text';
+        const name = (by === 'text' ? owner.innerText : owner.getAttribute(by))
+            ?.trim()
+            .replace(/\s+/g, ' ');
+        if (!name || name.length >= 180) return null;
+        const keys = ['data-row-key', 'data-id', 'data-key'];
+        const identities = keys
+            // A numeric row key may be the current array index after sorting.
+            .filter((key) => row.getAttribute(key) && !/^\d+$/.test(row.getAttribute(key)))
+            .map((key) => ({ key, value: row.getAttribute(key) }));
+        if (!identities.length) {
+            const names = headers(row.closest(tableSelector));
+            rowCells(row, names).forEach((value, index) => {
+                if (names[index] && !/^(?:#|no\.?|序号|行号)$/i.test(names[index]))
+                    identities.push({ key: 'cell', value });
+            });
+        }
+        for (const { key, value } of identities) {
+            if (!value || value.length >= 180) continue;
+            const spec = { key, value, by, name };
+            if (matchRowControl(spec) === owner)
+                return {
+                    locator: 'rowControl',
+                    role: owner.matches('a,[role=link]') ? 'link' : 'button',
+                    name,
+                    rowControl: spec,
+                };
+        }
+        return null;
+    }
     function record(action, element, before) {
         const target = targetFor(element);
         if (!target || target.rowAmbiguous) {
@@ -1142,6 +1183,23 @@ function installRecorder(
             ) {
                 emit({ kind: 'click', target: icon });
                 return;
+            }
+            if (
+                path[0].closest(rowSelector) &&
+                (!element || element.matches('button,a,[role=button],[role=link]'))
+            ) {
+                const semantic = element && targetFor(element);
+                if (
+                    !semantic ||
+                    semantic.rowAmbiguous ||
+                    visibleElements(document, tableSelector).length > 1
+                ) {
+                    const target = rowClick(path[0]);
+                    if (target) {
+                        emit({ kind: 'click', target });
+                        return;
+                    }
+                }
             }
             if (!element) {
                 // Native labels forward their click to the associated control.
@@ -1897,7 +1955,7 @@ export async function captureRecording({
             createUi: ui,
         };
         const recorderFor = (options) =>
-            `(${installRecorder})(${JSON.stringify(options)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates}, ${passwordSignals}, ${passwordFormGroups}, ${watchPasswordVisibility})`;
+            `(${installRecorder})(${JSON.stringify(options)}, ${iconOwner}, ${declaredIconName}, ${formItemLabel}, ${onlyExpandedSelect}, ${selectOptionName}, ${editorPoint}, ${JSON.stringify(editorKeys)}, ${treeNodePath}, ${readNavigationIconClass}, ${readCreateState}, ${compareCreateStates}, ${passwordSignals}, ${passwordFormGroups}, ${watchPasswordVisibility}, ${matchRowControl})`;
         const recorderScript = recorderFor(recorderOptions);
         await page.addInitScript({ content: recorderScript });
         const pages = [];

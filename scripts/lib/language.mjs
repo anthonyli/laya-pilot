@@ -109,6 +109,20 @@ export function describe(step) {
     const tab = step.match(/^切换到浏览器标签页 ([1-9]\d*)（(https?:\/\/[^/?#\s]+)）$/);
     if (tab && URL.canParse(tab[2]) && new URL(tab[2]).origin === tab[2])
         return { verb: 'switchTab', target: tab[1], origin: tab[2] };
+    const rowClick = step.match(
+        /^在(?:行标识 (data-row-key|data-id|data-key) 为|含单元格)「([^」]+)」的记录中点击(文本|标签|标题)为「([^」]+)」的控件$/,
+    );
+    if (rowClick)
+        return {
+            verb: 'click',
+            recordedRole: 'rowControl',
+            target: rowClick[4],
+            rowControl: {
+                key: rowClick[1] || 'cell',
+                value: rowClick[2],
+                by: { 文本: 'text', 标签: 'aria-label', 标题: 'title' }[rowClick[3]],
+            },
+        };
     const custom = step.match(/^点击文本为「([^」]+)」的自定义控件$/);
     if (custom) return { verb: 'click', recordedRole: 'customText', target: custom[1] };
     const labelled = step.match(/^(在弹窗中)?点击标签为「([^」]+)」的按钮$/);
