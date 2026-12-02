@@ -1,3 +1,4 @@
+import { applyReplayInputs } from './lib/recorded-replay-inputs.mjs';
 import { installClickTasks, trackClickRequests } from './lib/click-requests.mjs';
 import { loadUiAdapter, validateUiAdapterSelectors } from './lib/ui-adapters.mjs';
 import fs from 'node:fs/promises';
@@ -433,6 +434,8 @@ async function main() {
     apiKey = null;
     const input = await laya.request({ action: 'read_excel', path: path.resolve(config.excel) });
     if (!input.cases.length) throw Error('Excel未读取到用例：' + input.warnings.join('；'));
+    if (process.env.LAYA_DESKTOP_REPLAY_INPUTS)
+        input.cases = applyReplayInputs(input.cases, JSON.parse(process.env.LAYA_DESKTOP_REPLAY_INPUTS));
     input.cases = restoreNavigationDestinations(
         input.cases.map((c) => restoreRecordedCase(c, config.url)),
         config.url,

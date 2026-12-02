@@ -22,6 +22,8 @@ import { ensureAuthentication, loadAuthState, restoreSessionStorage } from './au
 import { findRecordingAuth } from './recording-auth.mjs';
 import { loadLoginCredentials } from './credentials.mjs';
 import { schedulePhase, validateLoadPlan } from './load-plan.mjs';
+import { replayPasswordAccounts, requestReplayPassword, selectedPasswordRecording } from './recorded-password-accounts.mjs';
+import { applyReplayInputs } from './recorded-replay-inputs.mjs';
 import { writeLoadReport } from './load-report.mjs';
 import { describe, lines, parseData } from './language.mjs';
 
@@ -37,7 +39,7 @@ async function readCase(plan, config, model) {
     } else {
         const input = await model.request({ action: 'read_excel', path: file });
         cases = restoreNavigationDestinations(
-            input.cases.map((c) => restoreRecordedCase(c, plan.url)),
+            applyReplayInputs(input.cases, plan.replayInputs).map((c) => restoreRecordedCase(c, plan.url)),
             plan.url,
         );
     }
@@ -104,6 +106,8 @@ export async function runLoad(
         credentialRoot: authRoot,
         readOnly: plan.allowWrite !== true,
         allowWrite: plan.allowWrite === true,
+        randomText: plan.randomText === true,
+        randomDropdown: plan.randomDropdown !== false,
         language: plan.language || 'auto',
         data: {},
         pageTimeout: 18000,
@@ -144,6 +148,14 @@ export async function runLoad(
     };
     signal?.addEventListener('abort', stop, { once: true });
     try {
+        if (plan.passwordReplay) {
+            const workbook = await model.request({ action: 'read_excel', path: path.resolve(plan.excel) });
+            const recording = selectedPasswordRecording(workbook, plan);
+            const newPassword = await requestReplayPassword(signal);
+            browser = await chromium.launch({ headless: false, channel: plan.browserChannel || undefined });
+            signal?.throwIfAborted();
+            return await replayPasswordAccounts({ browser, config, model, plan, ...recording, newPassword, signal, progress });
+        }
         const { item, format, login } = await readCase(plan, config, model);
         results.title = item.title;
         const labels = login
@@ -391,6 +403,7 @@ export async function runLoadCommand(args) {
     process.once('SIGTERM', stop);
     try {
         const result = await runLoad(plan, out, controller.signal);
+        if (result.kind === 'recorded-password-replay') return result.verdict === '通过' ? 0 : controller.signal.aborted ? 130 : 1;
         const passed = await writeLoadReport(
             out,
             result,

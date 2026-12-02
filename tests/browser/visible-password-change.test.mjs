@@ -357,3 +357,56 @@ test('a supplied replacement for an unverified profile session blocks before pro
     assert.deepEqual(requests, []);
     assert.equal(await page.getByRole('button', { name: '已填写，继续' }).count(), 0);
 });
+
+test('the selected recording runs once in each isolated account window and reports each outcome', async (t) => {
+    const { browser, pages, requests, origin, out } = await setup(t);
+    const { replayPasswordAccounts, selectedPasswordRecording } = await import('../../scripts/lib/recorded-password-accounts.mjs');
+    const { compilePasswordChangeScenario } = await import('../../scripts/lib/password-change-scenario.mjs');
+    const { createHash } = await import('node:crypto');
+    const url = origin + '/welcome/member';
+    pages.set('/welcome/member', `<form id="login"><input placeholder="Member" name="member"><input type="password"><button>Continue</button></form>
+        <template><form action="/done" method="post"><input name="member" type="hidden"><input name="next" type=password><input name="repeat" type=password><button>Finish</button></form></template>
+        <script>login.onsubmit=e=>{e.preventDefault(); const next=document.querySelector('template').content.cloneNode(true);
+        next.querySelector('[name=member]').value=login.member.value;login.replaceWith(next);};</script>`);
+    const item = recorded(url, ['new', 'confirm'], 'Finish');
+    const fields = JSON.parse(item.data).recordedPasswordFields.map(field => ({ ...field, step: field.step + 3 }));
+    const current = { step: 2, purpose: 'current', position: 1, count: 1, source: 'user' };
+    item.data = JSON.stringify({ recordedPasswordFields: [current, ...fields] });
+    item.steps = ['在「Member」输入框中输入「original」', recordedPasswordStep({passwordField:current}), '点击「Continue」按钮', item.steps].join('\n');
+    const scenario = compilePasswordChangeScenario(item, {origin});
+    const plan = {url, case:item.key, accounts:['alpha','beta'], concurrency:2, phases:[{name:'逐账号改密',rounds:2}],
+        passwordReplay:createHash('sha256').update(JSON.stringify(scenario)).digest('hex')};
+    const workbook = {cases:[item],recordedPages:[url,origin+'/done']};
+    assert.throws(() => selectedPasswordRecording(workbook,{...plan,passwordReplay:'stale'}));
+    const config = {out, credentialRoot:out, data:{}, origins:[origin], maxSteps:12, pageTimeout:6000, delay:0, allowWrite:true};
+    const newPassword = randomUUID();
+    const running = replayPasswordAccounts({browser, config, model:{}, plan, ...selectedPasswordRecording(workbook,plan), newPassword});
+    await Promise.all(plan.accounts.map(async (_, index) => {
+        const deadline = Date.now() + 10000;
+        let page;
+        while (!(page = browser.contexts()[index]?.pages()[0])) {
+            assert.ok(Date.now() < deadline, 'expected one window per account');
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        const confirm = page.getByRole('button', {name:'已填写，继续'});
+        await confirm.waitFor();
+        const account = await page.getByPlaceholder('Member').inputValue();
+        await page.locator('#login input[type=password]').fill('local-test-only');
+        await confirm.click();
+        await page.locator('[name=next]').waitFor();
+        await confirm.waitFor();
+        assert.equal(await page.locator('[name=next]').inputValue(),newPassword);
+        if (account === 'beta') await page.getByRole('button',{name:'取消回放'}).click();
+        else await confirm.click();
+    }));
+    const result = await running;
+    assert.equal(result.results[0].status,'通过', result.results[0].reason);
+    assert.notEqual(result.results[1].status,'通过');
+    assert.equal(result.verdict,'未通过');
+    assert.deepEqual(requests,[{member:'alpha',next:newPassword,repeat:newPassword}]);
+    for (const name of ['index.html','results.json','summary.md']) {
+        const report = await fs.readFile(path.join(out,name),'utf8');
+        assert.ok(!report.includes(newPassword));
+        assert.ok(!report.includes('local-test-only'));
+    }
+});

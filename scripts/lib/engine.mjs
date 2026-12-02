@@ -2164,7 +2164,7 @@ export class Engine {
                     '按要求跳过审批',
                     '用例包含审批流程操作或审批开关，不执行；仅展示审批状态的用例不按关键词排除',
                 );
-            const data = replayData(parseData(c.data), this.config.data, this.config.runId);
+            const data = replayData(parseData(c.data), { ...this.config.data, ...c.replayInputValues }, this.config.runId);
             this.caseData = data;
             const templateSteps = lines(c.steps);
             let steps = lines(variables(c.steps, data));

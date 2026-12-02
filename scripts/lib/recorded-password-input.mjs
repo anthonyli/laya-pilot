@@ -40,7 +40,7 @@ export function passwordFormGroups(knownFields) {
     return [...groups].map(([scope, fields]) => ({ scope, fields }));
 }
 
-export async function waitForRecordedPassword(page, position, count, purpose, origin, target) {
+export async function waitForRecordedPassword(page, position, count, purpose, origin, target, account) {
     const labels = { current: '当前密码', new: '新密码', confirm: '确认密码' };
     const label = labels[purpose];
     if (
@@ -58,7 +58,7 @@ export async function waitForRecordedPassword(page, position, count, purpose, or
     const groupReader = await page.evaluateHandle(`(${passwordFormGroups})`);
     try {
         const result = await page.evaluate(
-            ({ position, count, label, readGroups, origin, target }) => {
+            ({ position, count, label, readGroups, origin, target, account }) => {
                 const knownFields = new WeakSet();
                 const candidates = () =>
                     readGroups(knownFields)
@@ -87,7 +87,7 @@ export async function waitForRecordedPassword(page, position, count, purpose, or
                     ':host{position:fixed;inset:auto 12px 12px auto;z-index:2147483647;background:#192536;color:white;padding:12px;border-radius:8px;font:14px system-ui} button{margin-inline-start:8px;font:inherit}';
                 const hint = document.createElement('span');
                 hint.setAttribute('role', 'status');
-                hint.textContent = '请在页面第 ' + position + ' 个密码框中输入' + label + '。';
+                hint.textContent = (account ? '账号 ' + account + ' · ' : '') + (target && label === '新密码' && field.value ? '请确认使用本次新密码。' : '请在页面第 ' + position + ' 个密码框中输入' + label + '。');
                 const done = document.createElement('button');
                 done.type = 'button';
                 done.textContent = '已填写，继续';
@@ -122,7 +122,7 @@ export async function waitForRecordedPassword(page, position, count, purpose, or
                     };
                 });
             },
-            { position, count, label, readGroups: groupReader, origin, target },
+            { position, count, label, readGroups: groupReader, origin, target, account },
         );
         if (result) throw Error(result);
     } finally {

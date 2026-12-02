@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expectation, lines } from './language.mjs';
 
 const checkpointPrefix = '检查步骤预期：';
@@ -329,4 +330,8 @@ export function compilePasswordChangeScenario(row, { origin: site, recordedPages
             return null;
     }
     return descriptor;
+}
+
+export function passwordScenarioFingerprint(scenario) {
+    return createHash('sha256').update(JSON.stringify(scenario)).digest('hex');
 }

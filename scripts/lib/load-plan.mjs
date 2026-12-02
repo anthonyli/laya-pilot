@@ -53,6 +53,11 @@ export function validateLoadPlan(plan) {
         for (const field of ['name', 'readySelector'])
             if (rule[field] != null && typeof rule[field] !== 'string') throw Error('步骤配置无效');
     }
+    if (plan.passwordReplay !== undefined && (
+        typeof plan.passwordReplay !== 'string' || !/^[0-9a-f]{64}$/.test(plan.passwordReplay) ||
+        plan.allowWrite !== true || plan.phases.length !== 1 ||
+        plan.phases[0].rounds !== plan.accounts.length || Object.keys(plan.steps ?? {}).length
+    )) throw Error('改密回放需要允许写入，每个账号只执行一次。');
     return plan;
 }
 

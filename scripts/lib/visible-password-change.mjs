@@ -141,7 +141,7 @@ export class VisiblePasswordChange {
         const { login, change } = this.scenario;
         if (new URL(page.url()).origin !== this.origin) throw Error('密码输入页面不属于当前项目。');
         if (login?.field.step === step) {
-            await waitForRecordedPassword(page, spec.position, spec.count, 'current', this.origin);
+            await waitForRecordedPassword(page, spec.position, spec.count, 'current', this.origin, undefined, this.config.user);
             this.interactiveLogin = true;
             return;
         }
@@ -157,6 +157,22 @@ export class VisiblePasswordChange {
         if (field.role === 'confirm') {
             if (!this.newEntered) throw Error('尚未填写本次回放的新密码。');
             await this.form.evaluate((form) => form.confirm());
+            return;
+        }
+        if (field.role === 'new' && this.config.confirmedNewPassword) {
+            const secret = this.config.confirmedNewPassword;
+            await this.form.evaluate((form, value) => form.fill('new', value), secret);
+            const target = await this.form.evaluateHandle((form) => form.field('new'));
+            try {
+                await waitForRecordedPassword(page, field.position, field.count, 'new', this.origin, target, this.config.user);
+                await this.form.evaluate((form, value) => {
+                    form.validate();
+                    if (form.field('new').value !== value) throw Error('新密码已变化，请重新开始回放。');
+                }, secret);
+            } finally {
+                await target.dispose();
+            }
+            this.newEntered = true;
             return;
         }
         const prepared =
