@@ -1,3 +1,5 @@
+import { describe, lines, parseData, variables } from './language.mjs';
+
 export const loginAccountName =
     /^(?:(?:请输入|请填写)\s*)?(?:登录)?(?:账号|账户|用户名|邮箱)$|^(?:(?:enter|input)\s+(?:the\s+)?)?(?:(?:login|sign in)\s+)?(?:account|username|user name|e-?mail)$/i;
 export const loginButtonName = /^(?:登\s*录|login|log in|sign in)$/i;
@@ -54,4 +56,100 @@ export function findReplayLoginInput(input, { origin, accountName, buttonName, r
     )
         return 'other-origin';
     return input;
+}
+
+// Identify the explicit login steps before startup authentication can consume the login page.
+export function recordedLoginCase(row, baseUrl, overrides = {}, selectedCount = 1) {
+    if (!row || !URL.canParse(baseUrl)) return null;
+    let steps, entryUrl;
+    try {
+        const data = parseData(row.data);
+        // Split recordings use their login scene as setup for the following business rows.
+        if (selectedCount > 1 && data.recordedScene?.kind === 'login') return null;
+        entryUrl = row.url || data.recordedEntry?.url || data.recordedScene?.url || baseUrl;
+        if (new URL(entryUrl).origin !== new URL(baseUrl).origin) return null;
+        steps = lines(variables(row.steps, { ...data, ...overrides, ...row.replayInputValues }));
+    } catch {
+        return null;
+    }
+    if (steps[0] === '打开网址 ' + entryUrl) steps.shift();
+    if (steps.length !== 3) return null;
+    const [account, password, submit] = steps.map(describe);
+    if (
+        account.verb !== 'fill' ||
+        !loginAccountName.test(account.target) ||
+        !account.value ||
+        password.verb !== 'manualPassword' ||
+        password.purpose !== 'current' ||
+        password.position !== 1 ||
+        password.count !== 1 ||
+        submit.verb !== 'click' ||
+        !loginButtonName.test(submit.target)
+    )
+        return null;
+    return {
+        entryUrl,
+        account: account.value,
+        accountField: account.target,
+        submit: submit.target,
+    };
+}
+
+// Rebind exact controls for each step. The handles cannot retarget onto another page during a redirect.
+export async function withRecordedLoginForm(page, login, verb, operate) {
+    const exact = { exact: true };
+    const account = page
+        .getByRole('textbox', { name: login.accountField, ...exact })
+        .or(page.getByPlaceholder(login.accountField, exact))
+        .filter({ visible: true });
+    const submit = page
+        .getByRole('button', { name: login.submit, ...exact })
+        .filter({ visible: true });
+    const password = page.locator('input[type=password]:visible');
+    const locators = [account, password, submit];
+    const handles = [];
+    try {
+        await account.first().waitFor({ state: 'visible', timeout: 5000 });
+        for (const locator of locators) {
+            if ((await locator.count()) !== 1)
+                throw Error('无法唯一定位登录表单的账号、密码或提交按钮。');
+            handles.push(await locator.elementHandle());
+        }
+        const [identity, secret, button] = handles;
+        const valid = await page.evaluate(
+            ({ identity, secret, button, origin, expected, verifyAccount }) => {
+                const group = (el) =>
+                    el.form || el.closest('form,[role=form],dialog,[role=dialog]') || document;
+                const action =
+                    button.getAttribute('formaction') ||
+                    button.form?.getAttribute('action') ||
+                    location.href;
+                return (
+                    location.origin === origin &&
+                    new URL(action, document.baseURI).origin === origin &&
+                    [identity, secret, button].every(
+                        (el) => el.isConnected && el.checkVisibility(),
+                    ) &&
+                    ['text', 'email', 'tel'].includes(identity.type) &&
+                    secret.type === 'password' &&
+                    !secret.matches('[autocomplete~=new-password i]') &&
+                    group(identity) === group(secret) &&
+                    group(identity) === group(button) &&
+                    (!verifyAccount || identity.value === expected)
+                );
+            },
+            {
+                identity,
+                secret,
+                button,
+                origin: new URL(login.entryUrl).origin,
+                expected: login.account,
+                verifyAccount: verb !== 'fill',
+            },
+        );
+        if (!valid) throw Error('当前页面的登录表单或账号与这条用例不一致。');
+        return await operate({ identity, secret, button });
+    } finally {
+        await Promise.allSettled(handles.map((handle) => handle.dispose()));
+    }
 }

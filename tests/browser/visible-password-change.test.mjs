@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
+import { saveLoginCredentials } from '../../scripts/lib/credentials.mjs';
+import { recordedLoginCase } from '../../scripts/lib/login-form.mjs';
 import { Engine } from '../../scripts/lib/engine.mjs';
 import { setReplayPasswordSource } from '../../scripts/lib/interactive-replay.mjs';
 import { recordedPasswordStep } from '../../scripts/lib/recording-cases.mjs';
@@ -451,4 +453,53 @@ test('the selected recording runs once in each isolated account window and repor
         assert.ok(!report.includes(newPassword));
         assert.ok(!report.includes('local-test-only'));
     }
+});
+
+test('standalone login keeps inputs on the login form and submits only once', async (t) => {
+    const { browser, requests, pages, origin, run, out } = await setup(t);
+    const row = {
+        id: 'REC-001',
+        key: '测试用例:2',
+        url: origin + '/signin',
+        title: '账号登录',
+        steps: [
+            '在「Enter the login account」输入框中输入「member」',
+            '在当前表单的第 1 个密码框中手动输入当前密码（共 1 个密码框）',
+            '点击「Login」按钮',
+        ].join('\n'),
+        expected: '页面显示「Account updated」',
+    };
+    pages.set('/signin', '<form action="/done" method="post"><input name="account" placeholder="Enter the login account"><input name="password" type="password"><button>Login</button></form>');
+    const ownedLogin = recordedLoginCase(row, origin);
+    assert.equal(ownedLogin.account, 'member');
+    assert.equal(recordedLoginCase({ ...row, steps: row.steps + '\n点击「Modify」按钮' }, origin), null);
+    assert.equal(recordedLoginCase(row, 'https://another.example'), null);
+    for (const submit of ['已填写，继续', 'Login', 'Enter']) {
+        const page = await browser.newPage();
+        const replay = run(page, row, { ownedLogin, randomText: true });
+        await page.getByRole('button', { name: '已填写，继续' }).waitFor({ timeout: 6000 });
+        assert.equal(await page.getByPlaceholder('Enter the login account').inputValue(), 'member');
+        const password = page.locator('input[type=password]');
+        await password.fill('fixture-only');
+        if (submit === 'Enter') await password.press('Enter');
+        else await page.getByRole('button', { name: submit, exact: true }).click();
+        const result = await replay;
+        assert.equal(result.status, '通过', result.reason);
+        assert.doesNotMatch(JSON.stringify(result), /fixture-only/);
+    }
+    await saveLoginCredentials(out, row.url, 'member', { password: 'fixture-only' });
+    const automatic = { ...row, steps: row.steps.replace(row.steps.split('\n')[1], '使用本项目为该登录账号保存的密码') };
+    const autoResult = await run(await browser.newPage(), automatic, {
+        ownedLogin: recordedLoginCase(automatic, origin), credentialRoot: out,
+    });
+    assert.equal(autoResult.status, '通过', autoResult.reason);
+    assert.doesNotMatch(JSON.stringify(autoResult), /fixture-only/);
+    assert.deepEqual(requests, Array(4).fill({ account: 'member', password: 'fixture-only' }));
+
+    pages.set('/signin', '<h1>Account management</h1><input placeholder="Enter the login account"><button>Search</button>');
+    const wrongPage = await browser.newPage();
+    const rejected = await run(wrongPage, row, { ownedLogin });
+    assert.notEqual(rejected.status, '通过');
+    assert.equal(await wrongPage.locator('input').inputValue(), '');
+    assert.equal(requests.length, 4);
 });

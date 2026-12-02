@@ -81,6 +81,8 @@ export function replayData(defaults, overrides, runId) {
     return values;
 }
 export function describe(step) {
+    if (step === '使用本项目为该登录账号保存的密码')
+        return { verb: 'manualPassword', purpose: 'current', position: 1, count: 1, source: 'project' };
     const password = step.match(
         /^在当前表单的第 (\d+) 个密码框中手动输入(当前密码|新密码|确认密码)（共 (\d+) 个密码框）$/,
     );

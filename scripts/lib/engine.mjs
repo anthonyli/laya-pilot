@@ -1,8 +1,10 @@
 import { textControlSelector } from './recorded-custom-click.mjs';
+import { loadLoginCredentials } from './credentials.mjs';
+import { authRoute } from './recording-auth.mjs';
 import { waitForRecordedPassword } from './recorded-password-input.mjs';
 import { compilePasswordChangeScenario } from './password-change-scenario.mjs';
 import { VisiblePasswordChange } from './visible-password-change.mjs';
-import { loginAccountName } from './login-form.mjs';
+import { loginAccountName, withRecordedLoginForm } from './login-form.mjs';
 import { replayTabs } from './replay-tabs.mjs';
 import { MissingClickReview, missingClick } from './replay-missing-click.mjs';
 import { selectOptionChoices } from './ui-adapter-select.mjs';
@@ -1235,7 +1237,7 @@ export class Engine {
         if (diagnosis.status === 'needs-data')
             throw new Halt('缺少测试数据', diagnosis.message + '；' + diagnosis.suggestion);
         let specs;
-        if (this.passwordChange || this.review?.steps.length) {
+        if (this.config.ownedLogin || this.passwordChange || this.review?.steps.length) {
             specs = [describe(text)];
         } else {
             const snap = await observe(this.page);
@@ -1292,6 +1294,23 @@ export class Engine {
                 throw new Halt('需要手动输入密码', '此用例需要在可见窗口填写密码。');
             if (spec.purpose !== 'current' && !this.config.allowWrite)
                 throw new Halt('写入未启用', '回放设置新密码的步骤需要写入授权。');
+            if (this.config.ownedLogin) {
+                const login = this.config.ownedLogin;
+                if (spec.source === 'project') {
+                    const saved = await loadLoginCredentials(this.config.credentialRoot, login.entryUrl, login.account);
+                    if (!saved || authRoute(saved.loginUrl) !== authRoute(login.entryUrl))
+                        throw new Halt('缺少登录凭据', '当前项目没有与该账号及登录页匹配的密码。');
+                    return withRecordedLoginForm(this.page, login, spec.verb, ({ secret }) => {
+                        if (authRoute(this.page.url()) !== authRoute(saved.loginUrl))
+                            throw new Halt('登录页面已变化', '当前页面与该账号保存的登录页不一致。');
+                        return secret.fill(saved.password);
+                    });
+                }
+                return withRecordedLoginForm(this.page, login, spec.verb, ({ secret, button }) =>
+                    waitForRecordedPassword(this.page, 1, 1, 'current', new URL(login.entryUrl).origin, secret, login.account, button));
+            }
+            if (spec.source === 'project')
+                throw new Halt('无法绑定登录账号', '项目登录密码只能用于独立登录用例。');
             if (this.passwordChange) return this.passwordChange.input(this.page, this.stepNumber, spec);
             return waitForRecordedPassword(this.page, spec.position, spec.count, spec.purpose, new URL(this.config.url).origin);
         }
@@ -1387,7 +1406,15 @@ export class Engine {
             if (!login || (await login.locator.count()) !== 1 || (await login.locator.inputValue()) !== login.value)
                 throw new Halt('登录账号已变化', '页面上的账号与本次回放不一致，请重新确认账号。');
         }
-        if (verb === 'click' && this.passwordChange && this.passwordChange.scenario.change.submit.step === this.stepNumber) {
+        if (this.config.ownedLogin && (verb === 'fill' || verb === 'click')) {
+            const login = this.config.ownedLogin;
+            await withRecordedLoginForm(this.page, login, verb, async ({ identity, button }) => {
+                if (verb === 'fill') await identity.fill(login.account);
+                else await button.click();
+            });
+            control = { name: spec.target, role: verb === 'fill' ? 'textbox' : 'button' };
+            await settle(this.page, this.config.delay);
+        } else if (verb === 'click' && this.passwordChange && this.passwordChange.scenario.change.submit.step === this.stepNumber) {
             const button = await this.passwordChange.submitButton(this.page);
             try {
                 control = await this.clickTarget({locator:button,control:{name:spec.target,role:'button'}},text);
@@ -1608,6 +1635,8 @@ export class Engine {
                 this.noteFieldMatch(spec.target, found.control.name);
             if (verb === 'fill' || verb === 'clear') {
                 if (spec.range) spec.value = await replayInteger(found.locator, spec.range);
+                const login = this.passwordChange?.scenario.login;
+                const isAccountStep = login && login.account.step === this.stepNumber;
                 const result = await fillReplayText(
                     found.locator,
                     verb === 'clear' ? '' : spec.value,
@@ -1618,13 +1647,12 @@ export class Engine {
                             verb === 'fill' &&
                             loginAccountName.test(spec.target) &&
                             describe(nextText).purpose === 'current',
-                        recordedSubmit: this.passwordChange?.scenario.login?.account.step === this.stepNumber
-                            ? this.passwordChange.scenario.login.submit.name : undefined,
+                        recordedSubmit: isAccountStep ? login.submit.name : undefined,
                         url: this.config.url,
                     },
                 );
                 spec.value = result.value;
-                if (this.passwordChange?.scenario.login?.account.step === this.stepNumber)
+                if (isAccountStep)
                     this.passwordChange.loginInput = { locator: found.locator, value: result.value };
                 if (result.source === 'dynamic-fill')
                     this.events.push({

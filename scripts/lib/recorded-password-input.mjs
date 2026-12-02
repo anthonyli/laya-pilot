@@ -40,7 +40,7 @@ export function passwordFormGroups(knownFields) {
     return [...groups].map(([scope, fields]) => ({ scope, fields }));
 }
 
-export async function waitForRecordedPassword(page, position, count, purpose, origin, target, account) {
+export async function waitForRecordedPassword(page, position, count, purpose, origin, target, account, loginButton) {
     const labels = { current: '当前密码', new: '新密码', confirm: '确认密码' };
     const label = labels[purpose];
     if (
@@ -58,7 +58,7 @@ export async function waitForRecordedPassword(page, position, count, purpose, or
     const groupReader = await page.evaluateHandle(`(${passwordFormGroups})`);
     try {
         const result = await page.evaluate(
-            ({ position, count, label, readGroups, origin, target, account }) => {
+            ({ position, count, label, readGroups, origin, target, account, loginButton }) => {
                 const knownFields = new WeakSet();
                 const candidates = () =>
                     readGroups(knownFields)
@@ -103,14 +103,16 @@ export async function waitForRecordedPassword(page, position, count, purpose, or
                 return new Promise((resolve) => {
                     function finish(message) {
                         clearTimeout(timer);
+                        listeners.abort();
                         panel.remove();
                         resolve(message);
                     }
+                    const listeners = new AbortController();
                     const timer = setTimeout(() => finish('密码输入等待超时。'), 300000);
                     cancel.onclick = (event) => {
                         if (event.isTrusted) finish('已取消密码输入。');
                     };
-                    done.onclick = (event) => {
+                    const confirm = (event) => {
                         if (!event.isTrusted) return;
                         const matches = candidates();
                         if (matches.length !== 1 || matches[0][position - 1] !== field)
@@ -123,9 +125,27 @@ export async function waitForRecordedPassword(page, position, count, purpose, or
                         }
                         finish('');
                     };
+                    done.onclick = confirm;
+                    if (loginButton) {
+                        // Forward a native login click or Enter to the recorded submit step exactly once.
+                        const nativeSubmit = (event) => {
+                            if (!event.isTrusted) return;
+                            event.preventDefault();
+                            event.stopImmediatePropagation();
+                            confirm(event);
+                        };
+                        const options = { capture: true, signal: listeners.signal };
+                        window.addEventListener('click', event => {
+                            if (event.composedPath().includes(loginButton)) nativeSubmit(event);
+                        }, options);
+                        window.addEventListener('keydown', event => {
+                            if (event.target === field && event.key === 'Enter' && !event.isComposing)
+                                nativeSubmit(event);
+                        }, options);
+                    }
                 });
             },
-            { position, count, label, readGroups: groupReader, origin, target, account },
+            { position, count, label, readGroups: groupReader, origin, target, account, loginButton },
         );
         if (result) throw Error(result);
     } finally {

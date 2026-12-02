@@ -8,6 +8,7 @@ import { Laya, beginModelWarmup, waitModelWarmup } from './lib/model.mjs';
 import { resultExitCode } from './lib/run-state.mjs';
 import {
     ensureAuthentication,
+    loadAuthState,
     saveAuthState,
     captureFailureScreenshot,
 } from './lib/auth-state.mjs';
@@ -18,7 +19,7 @@ import {
     safeText,
     safeUrl,
 } from './lib/diagnostics.mjs';
-import { authRoute, findRecordingAuth, rememberRecordingAuth } from './lib/recording-auth.mjs';
+import { authRoute, findRecordingAuth, recordedLandingProof, rememberRecordingAuth } from './lib/recording-auth.mjs';
 import { openBrowser } from './lib/browser-provider.mjs';
 import {
     assessNavigationHealth,
@@ -36,6 +37,8 @@ import {
     configuredFlag,
     environmentData,
 } from './lib/project-config.mjs';
+import { recordedLoginCase } from './lib/login-form.mjs';
+import { captureLoginLandingEvidence } from './lib/login-evidence.mjs';
 import { Engine } from './lib/engine.mjs';
 import { describe, expectation, lines } from './lib/language.mjs';
 import { validateControlBindings } from './lib/control-bindings.mjs';
@@ -267,6 +270,47 @@ async function report(results, laya, source, warnings) {
     return summary;
 }
 let laya, browser, activePage;
+async function finishLoginCase(result, page, context, scenario) {
+    if (result.status !== '通过' || !result.stepsCompleted) return;
+    const login = { url: scenario.entryUrl, account: scenario.account };
+    const visible = result.assertions
+        .map((a) => expectation(a.text))
+        .find((spec) => spec.kind === 'visible');
+    const textCheck = visible && 'text=' + JSON.stringify(visible.target);
+    const check =
+        config.explicitAuthCheck ||
+        (textCheck && (await page.locator(textCheck).count()) === 1 ? textCheck : undefined);
+    const proof = await recordedLandingProof(page, login, check);
+    if (!proof) {
+        result.status = '未完成';
+        result.category = '登录结果未验证';
+        result.reason = '登录提交后未能在本站确认业务页面。';
+        return;
+    }
+    config.authenticated = true;
+    await captureLoginLandingEvidence(page, result, config, proof.url);
+    if (config.freshSession) return;
+    try {
+        const saved = await rememberRecordingAuth(
+            authRoot,
+            context,
+            page,
+            login,
+            proof.info.check,
+            () => page.url() === proof.url,
+            { stateFile: config.authState },
+        );
+        if (!saved) throw Error('业务页没有可保存的会话，或页面已经变化。');
+        config.authAccount = login.account;
+        config.recordedLogin = proof.info;
+        console.log('AUTH 已保存本次登录用例的站点和账号会话。');
+    } catch (error) {
+        result.status = '未完成';
+        result.category = '登录态保存失败';
+        result.reason = '登录已验证，但未能保存本次会话：' + safeText(error.message, 180);
+    }
+}
+
 async function main() {
     if (flag('--help')) {
         console.log(
@@ -523,18 +567,32 @@ async function main() {
             return null;
         }
     };
+    // Multi-scene recordings can treat login as a verified precondition for the business steps.
+    // A standalone visible login row owns the password prompt and the submit itself.
+    const ownedLogin = !config.headless &&
+        recordedLoginCase(selected[0], config.url, config.data, selected.length);
+    if (ownedLogin) {
+        ownedLogin.account = requestedLoginUser || ownedLogin.account;
+        config.ownedLogin = ownedLogin;
+        config.url = ownedLogin.entryUrl;
+    }
     const setupFor = (c) =>
         process.env.LAYA_DESKTOP_INTERACTIVE === '1' ? legacyLoginSetup(c) : null;
     const accounts = new Set(
         selected.map((c) => sceneFor(c)?.account || setupFor(c)?.account).filter(Boolean),
     );
+    if (ownedLogin) accounts.add(ownedLogin.account);
     if (accounts.size > 1 || (accounts.size && config.user && !accounts.has(config.user)))
         throw Error('本次用例的录制账号与所选账号不一致，请选择同一账号的用例。');
     const recordedAccount = [...accounts][0];
     config.authAccount ||= config.user || recordedAccount;
+    if (ownedLogin && config.authState && !config.authReset)
+        // Verify ownership of an explicit destination without using its cookies for this login case.
+        await loadAuthState({ ...config, authAccount: ownedLogin.account });
     const requestedUrl = config.url;
     config.explicitAuthCheck = config.authCheck;
     const managed =
+        !ownedLogin &&
         !config.freshSession &&
         !config.authState &&
         !config.authReset &&
@@ -559,10 +617,13 @@ async function main() {
             return d.verb === 'path' && d.path.length > 1;
         });
     const modelWarmup = beginModelWarmup(laya, config);
-    const { browser: opened, context, page, authRestored } = await openBrowser(config);
+    // A login test exercises a real submit, even when a previous business run saved a valid session.
+    const { browser: opened, context, page, authRestored } = await openBrowser(
+        ownedLogin ? { ...config, authState: '', freshSession: true } : config,
+    );
     browser = opened;
     activePage = page;
-    attachReplayLogin(page, context, config);
+    if (!ownedLogin) attachReplayLogin(page, context, config);
     await validateUiAdapterSelectors(page, config.uiAdapters);
     const engine = new Engine(
         page,
@@ -583,7 +644,7 @@ async function main() {
     // Observe the startup page like a case does, so the first case can reuse it without a reload.
     engine.diagnostics.begin('startup');
     await engine.navigate(config.url);
-    const authStatus = await ensureAuthentication(
+    const authStatus = ownedLogin ? 'not-required' : await ensureAuthentication(
         page,
         config,
         secret,
@@ -591,7 +652,7 @@ async function main() {
         authRestored,
     );
     config.authenticated = authStatus !== 'not-required';
-    if (config.authState && authStatus !== 'interactive')
+    if (!ownedLogin && config.authState && authStatus !== 'interactive')
         await saveAuthState(context, page, config);
     else if (authStatus === 'logged-in' && (config.authAccount || config.user)) {
         const saved = await rememberRecordingAuth(
@@ -629,7 +690,7 @@ async function main() {
     // A login portal is not necessarily the module under test. Use only an
     // explicit, full menu path from the selected Excel, never an invented route.
     // Mapped workbooks can span modules. Resolve each navigation when its own case reaches it.
-    if (entry && !config.moduleRoutes.size) {
+    if (!ownedLogin && entry && !config.moduleRoutes.size) {
         console.log('进入Excel指定模块：' + entry);
         await engine.step(entry);
         config.url = page.url();
@@ -756,12 +817,21 @@ async function main() {
                 },
             );
             assessNavigationHealth(c, r);
+            if (config.ownedLogin) {
+                await finishLoginCase(r, page, context, ownedLogin);
+                delete config.ownedLogin;
+                if (selected.length > 1) {
+                    attachReplayLogin(page, context, config);
+                    setReplayTraces(page, traces);
+                }
+            }
             await traces.end(r, r.evidence_dir);
         }
         results.push(r);
         console.log(r.status + ' ' + c.id + ' ' + r.reason.slice(0, 170));
         await report(results, laya, input.cases.length, input.warnings);
         if (
+            (ownedLogin && index === 0 && r.status !== '通过') ||
             [
                 '页面资源加载失败',
                 '页面尚未就绪',

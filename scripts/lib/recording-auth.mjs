@@ -62,16 +62,7 @@ export function authRoute(address) {
     return url.origin + url.pathname + hashRoute;
 }
 
-export async function rememberRecordingAuth(
-    root,
-    context,
-    page,
-    login,
-    configuredCheck,
-    isCurrent = () => true,
-    { interactive = false, stateFile } = {},
-) {
-    if (!login || (!login.account && !interactive) || !root || page.isClosed()) return false;
+export async function recordedLandingProof(page, login, configuredCheck) {
     const origin = new URL(login.url).origin;
     const proof = await page
         .evaluate(
@@ -148,7 +139,22 @@ export async function rememberRecordingAuth(
     }
     if (!check) return false;
     const info = { loginUrl: authRoute(login.url), landingUrl: authRoute(proof.landingUrl), check };
-    if (page.url() !== proof.landingUrl || !(await isCurrent())) return false;
+    return page.url() === proof.landingUrl ? { info, url: proof.landingUrl } : null;
+}
+
+export async function rememberRecordingAuth(
+    root,
+    context,
+    page,
+    login,
+    configuredCheck,
+    isCurrent = () => true,
+    { interactive = false, stateFile } = {},
+) {
+    if (!login || (!login.account && !interactive) || !root || page.isClosed()) return false;
+    const proof = await recordedLandingProof(page, login, configuredCheck);
+    if (!proof || !(await isCurrent())) return false;
+    const { info, url: landingUrl } = proof;
     const authState =
         stateFile || path.join(authDirectory(root, login.url), digest(login.account) + '.json');
     const saved = await saveAuthState(context, page, {
@@ -157,9 +163,9 @@ export async function rememberRecordingAuth(
         authState,
         authSessionStorage: true,
         recordedLogin: info,
-        validateBeforeSave: async () => page.url() === proof.landingUrl && (await isCurrent()),
+        validateBeforeSave: async () => page.url() === landingUrl && (await isCurrent()),
     });
-    if (saved && login.credentials && (await isCurrent()) && page.url() === proof.landingUrl) {
+    if (saved && login.credentials && (await isCurrent()) && page.url() === landingUrl) {
         await saveLoginCredentials(root, login.url, login.account, {
             ...login.credentials,
             loginUrl: info.loginUrl,

@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { Engine } from '../../scripts/lib/engine.mjs';
+import { captureLoginLandingEvidence } from '../../scripts/lib/login-evidence.mjs';
 import { BrowserDiagnostics, HEALTH_EXPECTATIONS } from '../../scripts/lib/diagnostics.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -43,6 +44,50 @@ async function fixture(fn, content = html) {
         await fs.rm(directory, { recursive: true, force: true });
     }
 }
+
+test('login evidence captures only the verified landing document and masks its inputs', async () => {
+    await fixture(async (out, url) => {
+        const browser = await chromium.launch();
+        try {
+            const page = await browser.newPage();
+            const landing = url + '/home';
+            await page.goto(landing);
+            const config = { url, out };
+            const result = () => ({
+                stepsCompleted: true,
+                status: '通过',
+                evidence_dir: 'evidence',
+                evidence: [],
+            });
+            const unsafe = result();
+            await captureLoginLandingEvidence(page, unsafe, config, landing);
+            assert.equal(unsafe.screenshot, undefined);
+            assert.deepEqual(await fs.readdir(path.join(out, 'evidence')), []);
+
+            await page.locator('[autocomplete=one-time-code]').evaluate((el) => el.remove());
+            const stale = result();
+            await captureLoginLandingEvidence(page, stale, config, url + '/another-page');
+            assert.equal(stale.screenshot, undefined);
+            const passed = result();
+            await captureLoginLandingEvidence(page, passed, config, landing);
+            assert.equal(passed.screenshot, 'evidence/final.png');
+            assert.equal(passed.evidence[0].screenshot, passed.screenshot);
+            const png = await fs.readFile(path.join(out, passed.screenshot));
+            const pixel = await page.evaluate(async (base64) => {
+                const image = new Image();
+                image.src = 'data:image/png;base64,' + base64;
+                await image.decode();
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(image, 0, 0);
+                return [...ctx.getImageData(25, 25, 1, 1).data];
+            }, png.toString('base64'));
+            assert.deepEqual(pixel, [255, 0, 255, 255]);
+        } finally {
+            await browser.close();
+        }
+    }, '<h1>Account overview</h1><input autocomplete=one-time-code><input style="position:fixed;top:10px;left:10px;width:80px;height:30px" value=private>');
+});
 
 test('real browser health checks distinguish visible errors, script errors, HTTP errors, and failed API bodies', async () => {
     const content = `<!doctype html><meta charset="utf-8"><h1>列表</h1>
