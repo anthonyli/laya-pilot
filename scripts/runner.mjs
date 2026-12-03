@@ -572,16 +572,22 @@ async function main() {
     const ownedLogin = !config.headless &&
         recordedLoginCase(selected[0], config.url, config.data, selected.length);
     if (ownedLogin) {
-        ownedLogin.account = requestedLoginUser || ownedLogin.account;
+        if (process.env.LAYA_DESKTOP_CASE_REPLAY !== '1')
+            ownedLogin.account = requestedLoginUser || ownedLogin.account;
         config.ownedLogin = ownedLogin;
         config.url = ownedLogin.entryUrl;
     }
     const setupFor = (c) =>
         process.env.LAYA_DESKTOP_INTERACTIVE === '1' ? legacyLoginSetup(c) : null;
     const accounts = new Set(
-        selected.map((c) => sceneFor(c)?.account || setupFor(c)?.account).filter(Boolean),
+        selected.map((c) => ownedLogin && c === selected[0] ? ownedLogin.account : sceneFor(c)?.account || setupFor(c)?.account).filter(Boolean),
     );
-    if (ownedLogin) accounts.add(ownedLogin.account);
+    if (process.env.LAYA_DESKTOP_CASE_REPLAY === '1' && accounts.size === 1 &&
+        (ownedLogin || selected.some(c => sceneFor(c)?.kind === 'login' || setupFor(c)?.setupOnly))) {
+        const [account] = accounts;
+        config.authAccount = account;
+        if (!config.freshSession) config.user = account;
+    }
     if (accounts.size > 1 || (accounts.size && config.user && !accounts.has(config.user)))
         throw Error('本次用例的录制账号与所选账号不一致，请选择同一账号的用例。');
     const recordedAccount = [...accounts][0];

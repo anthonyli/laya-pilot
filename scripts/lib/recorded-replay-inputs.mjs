@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { recordedLoginCase } from './login-form.mjs';
 import { describe, lines, parseData } from './language.mjs';
 import { variableRecordedTextSteps } from './recording-cases.mjs';
 
@@ -11,12 +12,18 @@ const identityField = /账号|帳號|账户|用户名|username|login.?account/i;
 function fieldsFor(row, options) {
     if (row.import_error || !/^REC-\d+$/.test(row.id)) return [];
     const steps = lines(row.steps);
-    if (steps.some((step) => describe(step).verb === 'manualPassword')) return [];
     let data;
     try {
         data = parseData(row.data);
     } catch {
         return [];
+    }
+    if (steps.some(step => describe(step).verb === 'manualPassword')) {
+        const entry = row.url || data.recordedEntry?.url || data.recordedScene?.url || steps[0]?.match(/^打开网址 (.+)$/)?.[1];
+        const login = recordedLoginCase(row, entry);
+        if (!login) return [];
+        const index = steps.findIndex(step => describe(step).verb === 'fill');
+        return [{ index, label: login.accountField, kind: 'account', mode: 'recorded', hint: login.account, step: steps[index] }];
     }
     if (data.recordedScene?.kind === 'login') return [];
     const expected = lines(row.expected);
@@ -77,6 +84,7 @@ function fieldsFor(row, options) {
                   : 'text',
             mode,
             hint: spec.range ? spec.range.join(' ～ ') : param ? param : literal,
+            ...(mode === 'parameter' && ['number', 'string'].includes(typeof data[param]) && { defaultValue: String(data[param]) }),
             step,
         });
     }
@@ -129,6 +137,8 @@ export function applyReplayInputs(rows, selections) {
                 (field.kind === 'number' && !Number.isFinite(Number(value)))
             )
                 throw Error('回放字段值无效，请核对输入。');
+            if (field.kind === 'account' && data.recordedScene?.kind === 'login')
+                data.recordedScene = { ...data.recordedScene, account: value };
             if (field.param) {
                 Object.defineProperty(overrides, field.param, { value, enumerable: true });
                 continue;

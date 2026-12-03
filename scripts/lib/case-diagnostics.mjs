@@ -75,6 +75,7 @@ export function stepDiagnostic(text) {
                 (['fill', 'select'].includes(s.verb) &&
                     s.value === undefined &&
                     !s.range &&
+                    !s.sampleColumn &&
                     s.optionGoal === undefined),
         )
     )

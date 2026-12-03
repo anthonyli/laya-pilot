@@ -36,7 +36,7 @@ def main():
         sheet.append(spec['header'])
         for cell in sheet[1]:
             cell.font = Font(bold=True)
-        status_column = spec['header'].index('结果' if '结果' in spec['header'] else '状态') + 1
+        status_column = spec['header'].index(spec.get('statusColumn') or ('结果' if '结果' in spec['header'] else '状态')) + 1
         link = spec.get('link')
         for row in spec['rows']:
             sheet.append([safe(v) for v in row])
@@ -47,7 +47,7 @@ def main():
             if link is not None:
                 target = sheet.cell(index, link + 1)
                 text = str(target.value or '')
-                if text.startswith(('cases/', 'run/')):
+                if text.startswith(('cases/', 'run/', 'samples/')) and '..' not in Path(text).parts:
                     target.hyperlink = text
                     target.font = Font(color='0969DA', underline='single')
         sheet.freeze_panes = 'A2'

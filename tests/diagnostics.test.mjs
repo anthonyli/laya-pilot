@@ -4,11 +4,31 @@ import { EventEmitter } from 'node:events';
 import {
     BrowserDiagnostics,
     diagnoseFailure,
+    eventLabel,
+    informationalEmptyRead,
     safeText,
     safeUrl,
     severeEvent,
     registerSecret,
 } from '../scripts/lib/diagnostics.mjs';
+
+test('empty reads are informational even without an API assertion', () => {
+    const context = new EventEmitter();
+    context.pages = () => [];
+    const log = new BrowserDiagnostics(context);
+    log.begin('rule-test');
+    const query = { kind: 'api-body', method: 'GET', status: 200, detail: '400001：No data' };
+    const empty = log.add(query);
+    assert.equal(informationalEmptyRead(empty), true);
+    assert.equal(informationalEmptyRead(empty, [{ kind: 'api', status: '失败' }]), false);
+    assert.match(eventLabel(empty), /读取无数据（HTTP 200）/);
+    for (const event of [
+        { ...query, method: 'POST' },
+        { ...query, status: 403 },
+        { ...query, detail: '无权限' },
+        { kind: 'pageerror', detail: 'Cannot read properties of null' },
+    ]) assert.equal(informationalEmptyRead(log.add(event)), false);
+});
 
 test('browser and interface errors are attributed only to the active case', async () => {
     const page = new EventEmitter(),

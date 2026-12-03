@@ -136,7 +136,7 @@ export async function withRecordedLoginForm(page, login, verb, operate) {
         }
         const [identity, secret, button] = handles;
         const valid = await page.evaluate(
-            ({ identity, secret, button, origin, expected, verifyAccount }) => {
+            ({ identity, secret, button, origin, expected, verifyAccount, entryRoute }) => {
                 const group = (el) =>
                     el.form || el.closest('form,[role=form],dialog,[role=dialog]') || document;
                 const action =
@@ -145,6 +145,7 @@ export async function withRecordedLoginForm(page, login, verb, operate) {
                     location.href;
                 return (
                     location.origin === origin &&
+                    (!entryRoute || location.pathname + location.hash.split('?')[0] === entryRoute) &&
                     new URL(action, document.baseURI).origin === origin &&
                     [identity, secret, button].every(
                         (el) => el.isConnected && el.checkVisibility(),
@@ -163,6 +164,9 @@ export async function withRecordedLoginForm(page, login, verb, operate) {
                 button,
                 origin: new URL(login.entryUrl).origin,
                 expected: login.account,
+                entryRoute: login.bindEntryRoute
+                    ? new URL(login.entryUrl).pathname + new URL(login.entryUrl).hash.split('?')[0]
+                    : null,
                 verifyAccount: verb !== 'fill',
             },
         );

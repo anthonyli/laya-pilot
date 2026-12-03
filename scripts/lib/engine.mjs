@@ -7,10 +7,12 @@ import {
     clickPopupItem,
 } from './recorded-custom-click.mjs';
 import { loadLoginCredentials } from './credentials.mjs';
+import { pickVisibleRecord } from './visible-list-record.mjs';
 import { authRoute } from './recording-auth.mjs';
 import { waitForRecordedPassword } from './recorded-password-input.mjs';
 import { compilePasswordChangeScenario } from './password-change-scenario.mjs';
 import { VisiblePasswordChange } from './visible-password-change.mjs';
+import { hasReplayPasswordSource, takeReplayPassword } from './interactive-replay.mjs';
 import { loginAccountName, withRecordedLoginForm, loginFormProbe } from './login-form.mjs';
 import { replayTabs } from './replay-tabs.mjs';
 import { MissingClickReview, missingClick } from './replay-missing-click.mjs';
@@ -105,7 +107,7 @@ const healthAssertions = new Map([
     [OPTIONAL_API_EXPECTATION, 'api'],
 ]);
 
-function healthAssertion(text, health, completed, pageObserved) {
+function healthAssertion(text, health, completed, pageObserved, outcomeVerified) {
     const kind = healthAssertions.get(text);
     const matching = {
         page: ['ui-error'],
@@ -117,6 +119,11 @@ function healthAssertion(text, health, completed, pageObserved) {
     const emptyReads = matched.filter(emptyReadResponse);
     for (const event of emptyReads) event.severity = 'info';
     const events = matched.filter((event) => !emptyReads.includes(event));
+    if (kind === 'browser' && outcomeVerified && !health?.truncated &&
+        events.length && events.every(event => event.kind === 'pageerror')) {
+        for (const event of events) event.severity = 'warning';
+        return { text, kind, status: '警告', severity: 'warning', reason: countedLabels(events) };
+    }
     if (events.length) return { text, kind, status: '失败', reason: countedLabels(events) };
     if (!health || !completed || (kind === 'page' && !pageObserved))
         return { text, kind, status: '未验证', reason: '未完成该项观察。' };
@@ -1315,7 +1322,22 @@ export class Engine {
             throw new Halt('达到步骤上限', `本用例达到最大操作次数（${limit}），停止继续尝试`);
         if (this.config.onPasswordReplayStep && this.passwordChange)
             await this.config.onPasswordReplayStep(this.stepNumber);
+        else if (this.config.ownedLogin && spec.verb === 'fill')
+            console.log('  步骤：填写登录账号「' + safeText(this.config.ownedLogin.account) + '」');
         else console.log('  步骤：' + text);
+        if (spec.sampleColumn) {
+            this.sampledRecord = await pickVisibleRecord(this.page, spec.sampleColumn, this.config.pageTimeout);
+            spec = { ...spec, value: this.sampledRecord.name };
+            this.events.push({ phase: this.phase, action: 'sample-visible-row', column: spec.sampleColumn,
+                name: this.sampledRecord.name, note: '本次搜索：' + this.sampledRecord.name });
+        }
+        if (spec.sampledRow) {
+            const record = this.sampledRecord;
+            if (!record) throw new Halt('缺少测试数据', '当前用例尚未从列表中选取记录');
+            spec = { ...spec, target: spec.sampledName ? record.label : spec.target,
+                rowControl: { key: 'data-row-key', by: spec.sampledName ? 'text' : 'aria-label',
+                    value: record.key + (spec.sampledRow === '展开行' ? '-extra-row' : '') } };
+        }
         if (spec.recordedFallback && this.config.randomDropdown === false) {
             spec = {
                 ...spec,
@@ -1326,12 +1348,22 @@ export class Engine {
             this.noteOption(spec.field || spec.target, '使用录制值', spec.value);
         }
         if (spec.verb === 'manualPassword') {
+            if (this.config.loadLoginPassword && this.config.ownedLogin && spec.purpose === 'current') {
+                const login = this.config.ownedLogin;
+                return withRecordedLoginForm(this.page, login, spec.verb, ({ secret }) =>
+                    secret.fill(this.config.loadLoginPassword()));
+            }
             if (this.config.headless || this.config.loadTiming)
                 throw new Halt('需要手动输入密码', '此用例需要在可见窗口填写密码。');
             if (spec.purpose !== 'current' && !this.config.allowWrite)
                 throw new Halt('写入未启用', '回放设置新密码的步骤需要写入授权。');
             if (this.config.ownedLogin) {
                 const login = this.config.ownedLogin;
+                if (this.config.privatePasswordRow && hasReplayPasswordSource()) {
+                    const password = await takeReplayPassword(new URL(login.entryUrl).origin, this.config.privatePasswordRow, 'currentPassword');
+                    if (!password) throw new Halt('缺少本次密码', '未能取得该登录用例的本次密码。');
+                    return withRecordedLoginForm(this.page, { ...login, bindEntryRoute: true }, spec.verb, ({ secret }) => secret.fill(password));
+                }
                 if (spec.source === 'project') {
                     const saved = await loadLoginCredentials(this.config.credentialRoot, login.entryUrl, login.account);
                     if (!saved || authRoute(saved.loginUrl) !== authRoute(login.entryUrl))
@@ -1679,7 +1711,7 @@ export class Engine {
                     verb === 'clear' ? '' : spec.value,
                     {
                         account: verb === 'fill' && this.config.replayLoginUser,
-                        randomize: verb === 'fill' && this.randomTextSteps?.has(text),
+                        randomize: verb === 'fill' && !spec.sampleColumn && this.randomTextSteps?.has(text),
                         recordedLogin:
                             verb === 'fill' &&
                             loginAccountName.test(spec.target) &&
@@ -1774,11 +1806,20 @@ export class Engine {
         return event;
     }
     async verify(text, destinationUrl) {
+        if (text === '详情页显示本次随机记录的名称') {
+            const name = this.sampledRecord?.name;
+            if (!name) throw new Halt('缺少测试数据', '当前用例尚未从列表中选取记录');
+            const found = this.page.getByText(name, { exact: true }).filter({ visible: true }).first();
+            await found.waitFor({ state: 'visible', timeout: this.config.assertTimeout });
+            return { text, kind: 'visible-record-name', status: '通过', reason: '详情页显示「' + name + '」' };
+        }
         if (text === '登录表单可见') {
             const origin = new URL(this.config.url).origin;
             const check = `location.origin === ${JSON.stringify(origin)} && (${loginFormProbe})`;
             const passed = await this.page
-                .waitForFunction(check, null, { timeout: this.config.assertTimeout || 4000 })
+                .waitForFunction(check, null, {
+                    timeout: (this.config.loadTiming && this.config.pageTimeout) || this.config.assertTimeout || 4000,
+                })
                 .then(
                     (handle) => handle.dispose().then(() => true),
                     () => false,
@@ -2158,6 +2199,9 @@ export class Engine {
         // Skip one reload of the page startup already opened; its observations carry over.
         this.pristine = !!startup;
         this.previousCreatedRecord = this.completedCreatedRecord;
+        const previousSample = this.completedSample;
+        this.sampledRecord = null;
+        this.completedSample = null;
         this.completedCreatedRecord = null;
         this.createdRecord = null;
         this.current = c;
@@ -2242,6 +2286,8 @@ export class Engine {
                 );
             const data = replayData(parseData(c.data), { ...this.config.data, ...c.replayInputValues }, this.config.runId);
             this.caseData = data;
+            if (continueRecording && previousSample && data.recordedScene?.previous === previousSample.caseId)
+                this.sampledRecord = previousSample.record;
             const templateSteps = lines(c.steps);
             let steps = lines(variables(c.steps, data));
             let expected = lines(variables(c.expected, data));
@@ -2553,8 +2599,14 @@ export class Engine {
                         : 0,
                 });
             }
+            // A response-check is emitted only after the guarded POST and its business
+            // success field pass. Require the next step to confirm the visible result.
+            const submission = this.events.findLast(event => event.action === 'response-check');
+            const outcomeVerified = completed && !this.review?.steps?.length && submission?.status === '通过' &&
+                this.events.some(event => event.evidence_sequence === submission.evidence_sequence + 1 &&
+                    event.action === 'step-assertion' && event.kind === 'visible' && event.status === '通过');
             result.health_checks = healthExpected.map((text) =>
-                healthAssertion(text, monitored, completed, pageObserved),
+                healthAssertion(text, monitored, completed, pageObserved, outcomeVerified),
             );
             result.assertions.push(...result.health_checks);
             if (!completed && result.health_checks.some((check) => check.status === '失败')) {
@@ -2589,9 +2641,10 @@ export class Engine {
                       : '无';
             result.reason =
                 result.assertions
-                    .filter((a) => a.status !== '通过')
+                    .filter((a) => a.status !== '通过' && a.severity !== 'warning')
                     .map((a) => a.text + '：' + a.reason)
-                    .join('；') || (missed.length ? '' : '所有步骤已执行，所有预期断言通过');
+                    .join('；') || (missed.length ? '' : result.health_checks?.some(a => a.severity === 'warning')
+                        ? '业务验证通过，页面脚本异常已记为警告。' : '所有步骤已执行，所有预期断言通过');
         }
         if (missed.length) {
             const reason = '第 ' + missed.join('、') + ' 步未验证：录制未识别点击目标。';
@@ -2670,6 +2723,8 @@ export class Engine {
             this.completedCreatedRecord = this.createdRecord;
         this.pristine = false;
         result.duration_ms = Math.round(performance.now() - started);
+        if (result.status === '通过' && this.sampledRecord)
+            this.completedSample = { caseId: c.id, record: this.sampledRecord };
         // Polling started by a click keeps the tracker busy. The comparison is diagnostic only.
         await this.clickTracker?.flush(Math.min(1500, this.config.pageTimeout ?? 1500));
         return result;

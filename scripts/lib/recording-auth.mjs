@@ -53,7 +53,7 @@ export async function findRecordingAuth(root, url, user = '') {
         !info.check
     )
         throw Error('此站点的录制登录态信息无效，请使用 --auth-reset 重新登录。');
-    return { authState, account: saved.account, info };
+    return { authState, account: saved.account, savedAt: saved.savedAt, info };
 }
 
 export function authRoute(address) {

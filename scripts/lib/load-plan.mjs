@@ -30,9 +30,24 @@ export function validateLoadPlan(plan) {
     const url = new URL(plan.url);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
         throw Error('测试地址无效');
+    if (plan.prerequisite !== undefined) {
+        const setup = plan.prerequisite;
+        if (!setup || plan.passwordReplay || typeof setup.excel !== 'string' || !setup.excel.trim() ||
+            typeof setup.case !== 'string' || !setup.case.trim() ||
+            !['account', 'round'].includes(setup.frequency ?? 'account') ||
+            (setup.excel === plan.excel && setup.case === plan.case))
+            throw Error('前置用例或执行频率无效');
+        if (setup.waitSeconds !== undefined)
+            number(setup.waitSeconds, '前置检查等待时间（秒）', { integer: true });
+        const target = new URL(setup.url ?? plan.url);
+        if (target.origin !== url.origin || target.username || target.password) throw Error('前置用例不属于当前站点');
+    }
+    if (plan.pageTimeout !== undefined) number(plan.pageTimeout, '页面等待毫秒数', {integer:true});
     number(plan.concurrency, '并发数', { integer: true });
     if (plan.concurrency > plan.accounts.length) throw Error('并发数超过已选账号数');
-    number(plan.slaSeconds, '平均响应目标');
+    number(plan.slaSeconds, '响应时间目标');
+    if (plan.performanceAcceptance !== undefined && typeof plan.performanceAcceptance !== 'boolean')
+        throw Error('性能验收配置无效');
     if (!Array.isArray(plan.phases) || !plan.phases.length) throw Error('请配置执行阶段');
     for (const phase of plan.phases) {
         if (!phase.name?.trim()) throw Error('请填写阶段名称');
@@ -45,6 +60,10 @@ export function validateLoadPlan(plan) {
             number(phase.perHour, '目标笔/小时');
         }
     }
+    if (plan.wholeWorkbook && (plan.passwordReplay || plan.phases.length !== 1 ||
+        plan.phases[0].rounds !== plan.accounts.length ||
+        plan.prerequisite?.excel === plan.excel))
+        throw Error('整份工作簿需要每个账号执行一次，前置用例请选择其他工作簿');
     for (const [key, rule] of Object.entries(plan.steps ?? {})) {
         if (!/^[1-9]\d*$/.test(key) || !rule || typeof rule !== 'object')
             throw Error('步骤序号无效');

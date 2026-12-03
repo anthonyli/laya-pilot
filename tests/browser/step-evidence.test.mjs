@@ -149,6 +149,44 @@ function caseInput(url, changes = {}) {
     };
 }
 
+test('a page exception is a warning after a verified submission and visible result', async () => {
+    const content = `<meta charset="utf-8"><h1>列表</h1>
+        <button onclick="document.querySelector('dialog').showModal();throw Error('drawer script')">打开</button>
+        <dialog><button onclick="fetch('/api/test',{method:'POST'}).then(() => document.querySelector('p').hidden=false)">测试</button>
+        <p hidden>Test Result</p></dialog>`;
+    await fixture(async (out, url) => {
+        const browser = await chromium.launch();
+        try {
+            for (const mode of ['success', 'rejected', 'missing-result']) {
+                const page = await browser.newPage();
+                await page.route('**/api/test', route => route.fulfill({ json: { success: mode !== 'rejected' } }));
+                const engine = new Engine(page, model, {
+                    out, url, origins: [url], data: {}, runId: mode, maxSteps: 10,
+                    pageTimeout: 3000, assertTimeout: 500, delay: 0, allowWrite: true,
+                }, new BrowserDiagnostics(page.context()));
+                const result = await engine.runCase(caseInput(url, {
+                    steps: ['点击「打开」按钮', '在弹窗中点击「测试」按钮并验证 POST 接口「/api/test」的 JSON 字段「success」为 true',
+                        mode === 'missing-result' ? '检查步骤预期：页面显示「另一个结果」' : '检查步骤预期：页面显示「Test Result」'].join('\n'),
+                    expected: HEALTH_EXPECTATIONS.browser,
+                }));
+                const script = result.browser_events.find(e => e.kind === 'pageerror');
+                assert.equal(script.step.index, 1);
+                if (mode === 'success') {
+                    assert.equal(result.status, '通过', result.reason);
+                    assert.equal(script.severity, 'warning');
+                    assert.equal(result.health_checks[0].status, '警告');
+                } else {
+                    assert.notEqual(result.status, '通过');
+                    assert.notEqual(script.severity, 'warning');
+                }
+                await page.close();
+            }
+        } finally {
+            await browser.close();
+        }
+    }, content);
+});
+
 test('a successful empty read does not prove that a pending write succeeded', async () => {
     const content = `<meta charset="utf-8"><button onclick="run()">运行</button>
         <script>async function run() {

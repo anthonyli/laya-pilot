@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { LATEST_RUN, projectRunsDirectory, RUN_FILES } from './run-layout.mjs';
 import { writePrivateJson } from './run-state.mjs';
 import { draftReason, recordingReadiness } from './recording-cases.mjs';
-import { eventLabel } from './diagnostics.mjs';
+import { eventLabel, informationalEmptyRead } from './diagnostics.mjs';
 import { reportStyles, setupScreenshotViewer } from './report-presentation.mjs';
 
 const reportLogo = readFileSync(new URL('../../assets/falcon-96.png', import.meta.url)).toString(
@@ -42,10 +42,11 @@ function diagnosticTone(entry, fallback = 'fail') {
     return fallback;
 }
 
-function browserDiagnostic(event) {
+function browserDiagnostic(event, healthChecks) {
     return {
-        tone: diagnosticTone(event),
-        text: event.kind ? eventLabel(event) : event.message || event.text || '',
+        tone: informationalEmptyRead(event, healthChecks) ? 'neutral' : diagnosticTone(event),
+        text: (event.severity === 'warning' ? '脚本警告 · ' + (event.step?.index ? '第 ' + event.step.index + ' 步 · ' : '') : '') +
+            (event.kind ? eventLabel(event) : event.message || event.text || ''),
     };
 }
 
@@ -80,7 +81,7 @@ function fromOrdinary(summary) {
         })),
         assertions: r.assertions || [],
         checks: r.health_checks || [],
-        events: (r.browser_events || []).map(browserDiagnostic),
+        events: (r.browser_events || []).map(event => browserDiagnostic(event, r.health_checks)),
         network: (r.network_errors || []).map((e) => ({
             tone: diagnosticTone(e),
             text: `${e.status ?? ''} ${e.url ?? ''}`.trim(),
@@ -129,7 +130,7 @@ function fromStructured(summary) {
         })),
         assertions: [],
         checks: [],
-        events: (r.browserEvents || []).map(browserDiagnostic),
+        events: (r.browserEvents || []).map(event => browserDiagnostic(event)),
         network: [],
     }));
     return {
@@ -340,6 +341,10 @@ export function assess(view, { interrupted = false } = {}) {
             `${unverified || unverifiedCases} 条预期无法自动判定（未验证），需要补充可观察的预期或人工确认。`,
         );
     const failedChecks = count(checks, (c) => diagnosticTone(c, 'neutral') === 'fail');
+    for (const c of cases) {
+        for (const check of c.checks.filter(check => check.severity === 'warning'))
+            add('info', c.id + ' · 脚本警告 · ' + check.reason);
+    }
     if (failedChecks || problems)
         add('warn', `执行中发现 ${failedChecks + problems} 个页面、脚本或接口错误，详见各用例。`);
     if (count(checks, (c) => outcome(c.status) === 'unverified'))
@@ -888,7 +893,7 @@ export async function writeCaseWorkbook(out, summary, python) {
                 c.title,
                 c.status,
                 c.category || '',
-                c.reason || '',
+                [c.reason, ...c.checks.filter(x => x.severity === 'warning').map(x => '脚本警告：' + x.reason)].filter(Boolean).join(' '),
                 count(c.assertions, (a) => outcome(a.status) === 'pass'),
                 c.assertions.length,
                 c.directory,

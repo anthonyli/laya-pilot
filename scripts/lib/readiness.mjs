@@ -33,10 +33,13 @@ function readFrameState() {
     };
     cache.candidates ??= Array.from(
         document.querySelectorAll(
-            'button,input:not([type=hidden]),select,textarea,a[href],[role=tab],[role=combobox],[role=menuitem]',
+            'button,input:not([type=hidden]),select,textarea,a[href],[role=button],[role=link],[role=tab],[role=combobox],[role=menuitem],' +
+            '[tabindex]:not([tabindex="-1"]),i[aria-label],svg[aria-label],[role=img][aria-label]',
         ),
     );
-    const controls = cache.candidates.filter(visible);
+    const controls = cache.candidates.filter(element => visible(element) &&
+        (!element.matches('i[aria-label],svg[aria-label],[role=img][aria-label]') ||
+            element.matches('[role=button],[tabindex]') || getComputedStyle(element).cursor === 'pointer'));
     const busy =
         !document.body ||
         Array.from(
@@ -163,9 +166,11 @@ export async function waitForReady(
             else await page.waitForTimeout(delay);
         }
     }
+    const state = !last?.count ? '页面仍为空白或加载中' :
+        last.busy ? '业务页面仍显示加载状态' : '页面已有控件，但未确认连续稳定';
     throw new Halt(
         '页面尚未就绪',
-        `等待${timeout}ms后页面仍为空白或加载中（控件${last?.count || 0}，loading=${last?.busy}），停止本次会话，不继续刷新后续用例`,
+        `等待${timeout}ms后${state}（控件${last?.count || 0}，loading=${last?.busy}），停止本次会话，不继续刷新后续用例`,
     );
 }
 
@@ -183,10 +188,19 @@ export async function switchLanguage(page, language) {
     const wanted = chinese ? ['简体中文', '中文', 'Chinese'] : ['English', '英文'];
     const current = chinese ? ['English', 'Language', '语言'] : ['简体中文', '中文', '语言'];
     for (const name of current) {
-        const trigger = page.getByText(name, { exact: true }).filter({ visible: true });
+        // The open menu may repeat the current language as an option.
+        const menuChoices = ':is([role="menuitem"], [role="option"])';
+        const trigger = page
+            .getByText(name, { exact: true })
+            .and(page.locator(`:not(${menuChoices}, ${menuChoices} *)`))
+            .filter({ visible: true });
         if ((await trigger.count()) !== 1) continue;
         for (let attempt = 0; attempt < 2; attempt++) {
-            await trigger.hover();
+            try {
+                await trigger.hover({ timeout: 1500 });
+            } catch {
+                break;
+            }
             for (const label of wanted) {
                 const option = page.getByText(label, { exact: true }).filter({ visible: true });
                 try {

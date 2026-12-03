@@ -81,6 +81,13 @@ export function replayData(defaults, overrides, runId) {
     return values;
 }
 export function describe(step) {
+    const sample = step.match(/^从当前列表的「([^」]+)」列随机取一条名称，填入「([^」]+)」搜索框$/);
+    if (sample) return { verb: 'fill', target: sample[2], sampleColumn: sample[1], role: 'textbox' };
+    const sampledClick = step.match(/^在本次随机记录的(展开行|所在行)中点击(名称|标签为「([^」]+)」的(?:控件|「[^」]+」按钮))$/);
+    if (sampledClick) return {
+        verb: 'click', recordedRole: 'rowControl', target: sampledClick[3] || '本次随机名称',
+        sampledRow: sampledClick[1], sampledName: !sampledClick[3],
+    };
     if (step === '使用本项目为该登录账号保存的密码')
         return { verb: 'manualPassword', purpose: 'current', position: 1, count: 1, source: 'project' };
     const password = step.match(

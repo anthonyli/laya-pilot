@@ -108,6 +108,10 @@ export function emptyReadResponse(event) {
     );
 }
 
+export function informationalEmptyRead(event, healthChecks = []) {
+    return emptyReadResponse(event) && !healthChecks.some(check => check.kind === 'api' && check.status === '失败');
+}
+
 export class BrowserDiagnostics {
     constructor(context, { checkBusinessResponses = false, paused = () => false } = {}) {
         this.active = null;
@@ -307,6 +311,8 @@ export async function observePageErrors(page) {
 
 export function eventLabel(event) {
     const endpoint = event.url ? ` ${event.url}` : '';
+    if (emptyReadResponse(event))
+        return `读取无数据（HTTP ${event.status}）${event.method}${endpoint}`;
     if (event.kind === 'http')
         return `HTTP ${event.status} ${event.method}${endpoint}${event.detail ? '：' + event.detail : ''}`;
     if (event.kind === 'requestfailed')

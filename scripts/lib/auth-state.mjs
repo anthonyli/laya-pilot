@@ -170,7 +170,7 @@ export async function loadAuthState(config) {
 
 export async function restoreSessionStorage(context, saved, config) {
     if (!config.authSessionStorage || !saved?.sessionStorage) return;
-    await context.addInitScript(
+    return context.addInitScript(
         ({ origin, entries }) => {
             if (location.origin === origin && !sessionStorage.getItem('__laya_auth_restored__')) {
                 for (const [key, value] of Object.entries(entries))
