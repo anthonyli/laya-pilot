@@ -414,8 +414,13 @@ export async function readRun(out) {
     const summary = JSON.parse(await fs.readFile(file, 'utf8'));
     // Playwright records absolute, symlink-resolved paths (/tmp → /private/tmp on macOS).
     if (summary.suites && summary.config) return fromPlaywright(summary, await fs.realpath(out));
-    if ('authStatus' in summary || 'moduleUrl' in summary) return fromStructured(summary);
-    return fromOrdinary(summary);
+    const view = 'authStatus' in summary || 'moduleUrl' in summary ? fromStructured(summary) : fromOrdinary(summary);
+    const setup = await fs.readFile(path.join(out, 'logs', 'prerequisites.json'), 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+    });
+    if (setup) view.prerequisites = JSON.parse(setup);
+    return view;
 }
 
 // Terminal colour codes leak into Playwright error messages ("[2m … [22m").
@@ -693,6 +698,8 @@ export function renderIndex(view, assessment, files, hasTrace = false) {
 <div class="stats">${accountReport && !Number.isFinite(view.durationMs) ? '' : stat('运行总耗时', duration(view.durationMs), '')}${stat(accountReport ? '账号' : '用例', assessment.total, '')}${stat('通过', assessment.passed, 'pass')}${stat('失败', assessment.failed, 'fail')}${assessment.partial ? stat('部分验证', assessment.partial, 'unverified') : ''}${assessment.flaky ? stat('不稳定', assessment.flaky, 'blocked') : ''}${assessment.skipped ? stat('跳过', assessment.skipped, '') : ''}${stat('阻断/未完成', assessment.blocked, 'blocked')}${accountReport ? '' : stat('未验证预期', assessment.unverified, 'unverified')}</div></div>
 ${view.error?.screenshot && !view.cases.some((c) => c.screenshot === view.error.screenshot) ? `<section class="run-evidence final"><h3>运行失败时的页面</h3>${screenshotButton(view.error.screenshot, '运行失败时的页面')}</section>` : ''}
 ${view.externalReport ? `<p>Playwright 原始报告：<a href="${href(view.externalReport)}">${escape(view.externalReport)}</a></p>` : ''}
+${view.prerequisites?.length ? `<h2 class="section-title">前置用例</h2><ul>${view.prerequisites.map(step =>
+    `<li>${escape(step.name)} · ${escape(step.title)} — ${escape(step.status)}${step.detail ? ' · ' + escape(step.detail) : ''}</li>`).join('')}</ul>` : ''}
 <h2 class="section-title">${accountReport ? '账号结果' : '用例'}</h2>
 ${requestFilter(caseMarkup)}
 ${caseMarkup || '<p>没有用例结果。</p>'}

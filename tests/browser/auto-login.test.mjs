@@ -309,6 +309,13 @@ test(
         const recorded = await recordLogin(site, authRoot, 'one', accounts.get('one'));
         await recordLogin(site, authRoot, 'two', accounts.get('two'));
         await workbookReplay(root, site.url, recorded, [...accounts.values()]);
+        const primary = await findRecordingAuth(authRoot, site.url, 'one');
+        const second = await findRecordingAuth(authRoot, site.url, 'two');
+        const pointer = path.join(path.dirname(primary.authState), 'current.json');
+        await fs.writeFile(pointer, JSON.stringify(path.basename(primary.authState)));
+        const projectFiles = [pointer, primary.authState, second.authState];
+        const projectStates = () => Promise.all(projectFiles.map(file => fs.readFile(file, 'utf8')));
+        const before = await projectStates();
         const cwd = path.join(root, 'workspace');
         site.visits.length = 0;
         const plan = {
@@ -369,8 +376,10 @@ test(
             "from openpyxl import load_workbook; import sys; print(','.join(load_workbook(sys.argv[1],read_only=True).sheetnames))",
             path.join(cwd, 'load/results.xlsx'),
         ]);
-        assert.equal(book.stdout.trim(), '业务负载,步骤响应,执行明细');
+        assert.equal(book.stdout.trim(), '问题定位,业务负载,步骤响应,执行明细');
         assert.deepEqual(site.visits.sort(), Array(11).fill('one').concat(Array(11).fill('two')));
+        assert.deepEqual(await projectStates(), before);
+        assert.equal((await findRecordingAuth(authRoot, site.url, '', { projectSession: true })).account, 'one');
         await checkArtifacts(cwd, [...accounts.values()]);
     },
 );

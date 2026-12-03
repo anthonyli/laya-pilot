@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { saveAuthState } from './auth-state.mjs';
 import { saveLoginCredentials } from './credentials.mjs';
+import { writePrivateJson } from './run-state.mjs';
 
 const passwordHints = ['id', 'name', 'placeholder', 'aria-label'].flatMap((attribute) =>
     ['password', 'passwd', '密码', '口令'].map((word) => `[${attribute}*="${word}" i]`),
@@ -18,18 +19,27 @@ function authDirectory(root, url) {
     return path.join(root, '.auth', 'recordings', digest(new URL(url).origin));
 }
 
-export async function findRecordingAuth(root, url, user = '') {
+export async function findRecordingAuth(root, url, user = '', { projectSession = false } = {}) {
     if (!root || !url) return null;
     const dir = authDirectory(root, url);
     const files = await fs.readdir(dir).catch((error) => {
         if (error.code === 'ENOENT') return [];
         throw error;
     });
-    const matches = files.filter(
+    let matches = files.filter(
         (name) => /^[0-9a-f]{64}\.json$/.test(name) && (!user || name === digest(user) + '.json'),
     );
     if (!matches.length) return null;
-    if (matches.length > 1) throw Error('此站点保存了多个账号，请用 --user 选择本次账号。');
+    if (matches.length > 1) {
+        if (!projectSession) throw Error('此站点保存了多个账号，请用 --user 选择本次账号。');
+        const current = await fs.readFile(path.join(dir, 'current.json'), 'utf8').catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+            return 'null';
+        });
+        const active = JSON.parse(current);
+        if (!matches.includes(active)) return null;
+        matches = [active];
+    }
     const authState = path.join(dir, matches[0]);
     let saved;
     try {
@@ -149,7 +159,7 @@ export async function rememberRecordingAuth(
     login,
     configuredCheck,
     isCurrent = () => true,
-    { interactive = false, stateFile } = {},
+    { interactive = false, stateFile, projectLogin = false } = {},
 ) {
     if (!login || (!login.account && !interactive) || !root || page.isClosed()) return false;
     const proof = await recordedLandingProof(page, login, configuredCheck);
@@ -165,6 +175,10 @@ export async function rememberRecordingAuth(
         recordedLogin: info,
         validateBeforeSave: async () => page.url() === landingUrl && (await isCurrent()),
     });
+    if (saved && (projectLogin || interactive && process.env.LAYA_DESKTOP_PROJECT_SESSION === '1') &&
+        authState === path.join(authDirectory(root, login.url), digest(login.account) + '.json')) {
+        writePrivateJson(path.join(path.dirname(authState), 'current.json'), path.basename(authState));
+    }
     if (saved && login.credentials && (await isCurrent()) && page.url() === landingUrl) {
         await saveLoginCredentials(root, login.url, login.account, {
             ...login.credentials,

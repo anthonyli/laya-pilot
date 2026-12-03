@@ -1612,7 +1612,7 @@ export async function captureRecording({
             authRoot &&
             !storageState &&
             !authReset &&
-            (await findRecordingAuth(authRoot, url, user));
+            (await findRecordingAuth(authRoot, url, user, {projectSession:process.env.LAYA_DESKTOP_PROJECT_SESSION === '1'}));
         let saved =
             cached &&
             (await loadAuthState({ url, user: cached.account, authState: cached.authState }));
@@ -1696,6 +1696,7 @@ export async function captureRecording({
                 pending,
                 authCheck,
                 () => attempt === pending,
+                {projectLogin:process.env.LAYA_DESKTOP_PROJECT_SESSION === '1'},
             )
                 .then((ok) => {
                     if (ok && attempt === pending) {

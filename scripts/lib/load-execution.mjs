@@ -8,101 +8,15 @@ import { authRoot, codeRoot, dataRoot, venvPython } from './entry.mjs';
 import { projectRunsDirectory, uniqueRunDirectory, logFile } from './run-layout.mjs';
 import { loadLocalEnvironment, resolveModuleRoutes } from './project-config.mjs';
 import { Laya } from './model.mjs';
-import { Engine } from './engine.mjs';
-import { Workflow, readReplayFile, workbookCommand } from './workflow.mjs';
-import { enforceReplayPolicy } from './workflow-policy.mjs';
-import {
-    restoreRecordedCase,
-    restoreNavigationDestinations,
-    legacyLoginSetup,
-    assessNavigationHealth,
-} from './recording-cases.mjs';
+import { readCases, executeCase } from './workbook-replay-case.mjs';
 import { BrowserDiagnostics, eventLabel, informationalEmptyRead, safeText, safeUrl } from './diagnostics.mjs';
 import { captureFailureScreenshot, ensureAuthentication, loadAuthState, restoreSessionStorage } from './auth-state.mjs';
 import { authRoute, findRecordingAuth, rememberRecordingAuth } from './recording-auth.mjs';
-import { recordedLoginCase } from './login-form.mjs';
 import { loadLoginCredentials } from './credentials.mjs';
 import { schedulePhase, validateLoadPlan } from './load-plan.mjs';
 import { replayPasswordAccounts, requestReplayPassword, selectedPasswordRecording } from './recorded-password-accounts.mjs';
-import { applyReplayInputs } from './recorded-replay-inputs.mjs';
 import { writeLoadReport } from './load-report.mjs';
-import { describe, lines, parseData } from './language.mjs';
-
-async function readCases(plan, config, model) {
-    const file = path.resolve(plan.excel);
-    const { format } = await workbookCommand(config, 'detect', { path: file });
-    let cases;
-    if (format === 'structured') {
-        const input = await readReplayFile({ ...config, caseFile: file });
-        if (new URL(input.moduleUrl).pathname !== new URL(plan.url).pathname)
-            throw Error('测试地址与用例模块路径不一致');
-        cases = input.cases;
-    } else {
-        const input = await model.request({ action: 'read_excel', path: file });
-        cases = restoreNavigationDestinations(
-            applyReplayInputs(input.cases, plan.replayInputs).map((c) => restoreRecordedCase(c, plan.url)),
-            plan.url,
-        );
-    }
-    if (plan.wholeWorkbook) {
-        if (!cases.length) throw Error('工作簿没有可执行用例');
-        if (plan.workbookRows && JSON.stringify(plan.workbookRows) !== JSON.stringify(cases.map(c => c.key || c.id)))
-            throw Error('工作簿行已变化，请重新选择');
-        return cases.map(item => describeCase(item, format, plan, config));
-    }
-    const matches = cases.filter((c) => c.key === plan.case || c.id === plan.case);
-    if (matches.length !== 1) throw Error('请选择工作簿中唯一的一条用例（编号或 sheet:row）');
-    return [describeCase(matches[0], format, plan, config)];
-}
-
-function describeCase(item, format, plan, config) {
-    const form = format !== 'structured' ? recordedLoginCase(item, plan.url) : null;
-    let login = false;
-    if (format === 'structured') enforceReplayPolicy({ cases: [item] }, config);
-    else {
-        if (!form && lines(item.steps).some((step) => describe(step).verb === 'manualPassword'))
-            throw Error('此用例含手动密码输入，请在可见窗口回放。');
-        const scene = parseData(item.data).recordedScene;
-        const legacy = legacyLoginSetup(item);
-        if (legacy && !legacy.setupOnly) throw Error('请把登录与业务操作拆成独立用例后再并发执行');
-        login = !!form || scene?.kind === 'login' || Boolean(legacy?.setupOnly);
-    }
-    const length = login
-        ? 1
-        : format === 'structured'
-          ? item.steps.length
-          : lines(item.steps).length;
-    if (!plan.wholeWorkbook && Object.keys(plan.steps ?? {}).some((key) => Number(key) > length))
-        throw Error('配置的步骤序号超过用例步骤数');
-    return { item, format, login, form, length };
-}
-
-async function executeCase(page, { item, format }, session, model, settings, preparing = false, continuation = false) {
-    let result;
-    if (format === 'structured') {
-        const workflow = new Workflow(
-            page,
-            model,
-            settings,
-            'execute',
-            session.diagnostics,
-        );
-        [result] = await workflow.replay({ cases: [item] });
-    } else {
-        const engine = new Engine(page, model, settings, session.diagnostics);
-        if (!preparing && continuation) engine.completedSample = session.completedSample;
-        if (!preparing) engine.completedCreatedRecord = session.createdRecord;
-        const scene = parseData(item.data).recordedScene;
-        result = await engine.runCase(
-            { ...item, url: scene?.url || item.url || settings.url },
-            { continueRecording: continuation, useRecordedStepCount: Boolean(scene?.kind) },
-        );
-        assessNavigationHealth(item, result);
-        session.createdRecord = engine.completedCreatedRecord;
-        session.completedSample = engine.completedSample;
-    }
-    return result;
-}
+import { lines, parseData } from './language.mjs';
 
 // Keep transient alerts from the current document, including messages that disappear
 // before the success-marker wait expires. Never collect form values.

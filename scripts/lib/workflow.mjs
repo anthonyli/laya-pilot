@@ -1861,11 +1861,18 @@ export async function runWorkflow(config, mode, readSecret, root) {
             config.explicitAuthCheck = config.authCheck;
             if (mode === 'execute') await restoreReplayLogin(config);
             ({ browser, context, page, authRestored } = await openBrowser(config));
-            if (mode === 'execute') attachReplayLogin(page, context, config);
             config.signal.throwIfAborted();
             diagnostics = new BrowserDiagnostics(context, {
                 paused: () => config.replayLoginActive,
             });
+            if (mode === 'execute') {
+                if (process.env.LAYA_DESKTOP_PREREQUISITES) {
+                    const { runReplayPrerequisites } = await import('./replay-prerequisites.mjs');
+                    const verified = await runReplayPrerequisites({page, context, config, model:laya, diagnostics, readSecret});
+                    authRestored ||= verified;
+                }
+                attachReplayLogin(page, context, config);
+            }
             diagnostics.begin('startup');
             const clickTracker = await trackClickRequests(page, installClickTasks, () => {
                 if (!workflow?.clickStep || config.replayLoginActive) return;

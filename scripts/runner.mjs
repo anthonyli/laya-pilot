@@ -298,7 +298,8 @@ async function finishLoginCase(result, page, context, scenario) {
             login,
             proof.info.check,
             () => page.url() === proof.url,
-            { stateFile: config.authState },
+            { stateFile: config.authState, projectLogin: !!process.env.LAYA_DESKTOP_AUTH_ROOT &&
+                process.env.LAYA_DESKTOP_BATCH !== '1' },
         );
         if (!saved) throw Error('业务页没有可保存的会话，或页面已经变化。');
         config.authAccount = login.account;
@@ -602,7 +603,9 @@ async function main() {
         !config.freshSession &&
         !config.authState &&
         !config.authReset &&
-        (await findRecordingAuth(authRoot, requestedUrl, config.user || recordedAccount));
+        (await findRecordingAuth(authRoot, requestedUrl, config.user || recordedAccount, {
+            projectSession: process.env.LAYA_DESKTOP_PROJECT_SESSION === '1',
+        }));
     if (managed) {
         console.log('AUTH 已找到此站点和账号的登录态，正在验证：' + managed.authState);
         config.authState = managed.authState;
@@ -629,7 +632,6 @@ async function main() {
     );
     browser = opened;
     activePage = page;
-    if (!ownedLogin) attachReplayLogin(page, context, config);
     await validateUiAdapterSelectors(page, config.uiAdapters);
     const engine = new Engine(
         page,
@@ -640,6 +642,12 @@ async function main() {
             paused: () => config.replayLoginActive,
         }),
     );
+    let prerequisiteLogin = false;
+    if (process.env.LAYA_DESKTOP_PREREQUISITES) {
+        const { runReplayPrerequisites } = await import('./lib/replay-prerequisites.mjs');
+        prerequisiteLogin = await runReplayPrerequisites({ page, context, config, model:laya, diagnostics:engine.diagnostics, readSecret:secret });
+    }
+    if (!ownedLogin) attachReplayLogin(page, context, config);
     // Click attribution enables the page debugger with async stacks, which slows the page under
     // test. Pay that cost only when the workbook carries a recorded baseline to compare against.
     if (selected.some((c) => c.clickSteps?.length))
@@ -655,7 +663,7 @@ async function main() {
         config,
         secret,
         (name, kind) => engine.chooseTarget(name, kind),
-        authRestored,
+        authRestored || prerequisiteLogin,
     );
     config.authenticated = authStatus !== 'not-required';
     if (!ownedLogin && config.authState && authStatus !== 'interactive')

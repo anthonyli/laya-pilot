@@ -41,9 +41,10 @@ export function hasReplayLogin(page) {
 }
 
 export async function restoreReplayLogin(config) {
-    if (config.freshSession || !prompt || config.headless || config.authState || config.authReset)
+    const projectSession = process.env.LAYA_DESKTOP_PROJECT_SESSION === '1';
+    if (config.freshSession || config.authState || config.authReset || (!projectSession && (!prompt || config.headless)))
         return;
-    const cached = await findRecordingAuth(config.credentialRoot, config.url, config.user);
+    const cached = await findRecordingAuth(config.credentialRoot, config.url, config.user, { projectSession });
     if (!cached) return;
     config.authState = cached.authState;
     config.authAccount = cached.account;
@@ -55,13 +56,20 @@ export function attachReplayLogin(page, context, config) {
     if (config.freshSession || !prompt || config.headless) return;
     const session = { context, config, prompt, moduleRoutes: config.moduleRoutes };
     sessions.set(page, session);
-    page.on('response', (response) => {
+    session.onResponse = (response) => {
         if (
             response.status() === 401 &&
             new URL(response.url()).origin === new URL(config.url).origin
         )
             session.unauthorized = true;
-    });
+    };
+    page.on('response', session.onResponse);
+}
+
+export function detachReplayLogin(page) {
+    const session = sessions.get(page);
+    if (session) page.off('response', session.onResponse);
+    sessions.delete(page);
 }
 
 export function setReplayTraces(page, traces) {
