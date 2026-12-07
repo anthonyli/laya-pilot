@@ -272,24 +272,15 @@ async function report(results, laya, source, warnings) {
 let laya, browser, activePage;
 async function finishLoginCase(result, page, context, scenario) {
     if (result.status !== '通过' || !result.stepsCompleted) return;
-    const login = { url: scenario.entryUrl, account: scenario.account };
-    const visible = result.assertions
-        .map((a) => expectation(a.text))
-        .find((spec) => spec.kind === 'visible');
-    const textCheck = visible && 'text=' + JSON.stringify(visible.target);
-    const check =
-        config.explicitAuthCheck ||
-        (textCheck && (await page.locator(textCheck).count()) === 1 ? textCheck : undefined);
-    const proof = await recordedLandingProof(page, login, check);
+    const login = { url: scenario.entryUrl, account: scenario.account, confirmedSubmit: true };
+    await captureLoginLandingEvidence(page, result, config, page.url());
+    const proof = await recordedLandingProof(page, login, config.explicitAuthCheck);
+    config.authenticated = Boolean(proof);
+    if (config.freshSession) return;
     if (!proof) {
-        result.status = '未完成';
-        result.category = '登录结果未验证';
-        result.reason = '登录提交后未能在本站确认业务页面。';
+        result.reason = '已离开登录页 URL，本次会话未保存。';
         return;
     }
-    config.authenticated = true;
-    await captureLoginLandingEvidence(page, result, config, proof.url);
-    if (config.freshSession) return;
     try {
         const saved = await rememberRecordingAuth(
             authRoot,
@@ -301,13 +292,15 @@ async function finishLoginCase(result, page, context, scenario) {
             { stateFile: config.authState, projectLogin: !!process.env.LAYA_DESKTOP_AUTH_ROOT &&
                 process.env.LAYA_DESKTOP_BATCH !== '1' },
         );
-        if (!saved) throw Error('业务页没有可保存的会话，或页面已经变化。');
+        if (!saved && !config.authState) {
+            result.reason = '登录已验证，本次会话未保存。';
+            return;
+        }
+        if (!saved) throw Error('未能将已验证的会话保存到指定文件。');
         config.authAccount = login.account;
         config.recordedLogin = proof.info;
         console.log('AUTH 已保存本次登录用例的站点和账号会话。');
     } catch (error) {
-        result.status = '未完成';
-        result.category = '登录态保存失败';
         result.reason = '登录已验证，但未能保存本次会话：' + safeText(error.message, 180);
     }
 }
@@ -493,6 +486,7 @@ async function main() {
     if (selected.length === 1 && !config.headless && /^REC-\d+$/.test(selected[0].id)) {
         config.replayLoginUser = requestedLoginUser;
         config.privatePasswordRow = selected[0].key;
+        config.fixedLoginPassword = process.env.LAYA_DESKTOP_FIXED_LOGIN_PASSWORD === '1';
     }
     config.privateReplayEvidence = selected.some(c => lines(c.steps).some(step => describe(step).verb === 'manualPassword'));
     config.selection = {
@@ -830,6 +824,8 @@ async function main() {
                     useRecordedStepCount: Boolean(scene?.kind) && !flag('--max-steps'),
                 },
             );
+            if (r.passwordChangeConfirmed && process.connected && process.send)
+                process.send({type:'password-change-confirmed', rowKey:c.key, account:r.passwordChangeAccount});
             assessNavigationHealth(c, r);
             if (config.ownedLogin) {
                 await finishLoginCase(r, page, context, ownedLogin);

@@ -31,7 +31,7 @@ async function prepareLogin(selected, page, context, settings, session, model, r
     const expected = lines(item.expected)
         .map(expectation)
         .find((spec) => spec.kind === 'visible');
-    const marker =
+    const marker = form ? settings.explicitAuthCheck :
         settings.explicitAuthCheck ||
         settings.recordedLogin?.check ||
         (expected && 'text=' + JSON.stringify(expected.target));
@@ -95,6 +95,7 @@ async function prepareLogin(selected, page, context, settings, session, model, r
         true,
     );
     if (result.status !== '通过') throw Error(result.reason || result.status);
+    login.confirmedSubmit = true;
     if (!(await recordedLandingProof(page, login, marker)))
         throw Error('登录提交后未能验证业务页面。');
     if (!settings.freshSession && !settings.authReset)

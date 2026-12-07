@@ -360,6 +360,19 @@ test('first-login replay binds the selected account and asks the operator only f
     assert.match((await second).reason, /账号/);
     assert.equal(requests.length, 1);
 
+    const old = 'local-fixture-initial', replacement = 'replacement-from-dialog';
+    const bindings = [];
+    setReplayPasswordSource(({ binding }) => {
+        bindings.push(binding);
+        return binding === 'currentPassword' ? old : replacement;
+    });
+    const fixed = await run(await browser.newPage(), row, {
+        freshSession:true, authenticated:false, replayLoginUser:'selected-test-member', fixedLoginPassword:true,
+    });
+    assert.equal(fixed.status, '通过', fixed.reason);
+    assert.deepEqual(bindings, ['currentPassword', 'newPassword']);
+    assert.deepEqual(requests[1], { nouveau: replacement, copie: replacement });
+    assert.doesNotMatch(JSON.stringify(fixed), /local-fixture-initial|replacement-from-dialog/);
 });
 
 test('a supplied replacement for an unverified profile session blocks before prompting or retrieving it', async (t) => {
@@ -384,7 +397,7 @@ test('a supplied replacement for an unverified profile session blocks before pro
 });
 
 test('the selected recording runs once in each isolated account window and reports each outcome', async (t) => {
-    const { browser, pages, requests, origin, out } = await setup(t);
+    const { browser, pages, requests, origin, out, run } = await setup(t);
     const { replayPasswordAccounts, selectedPasswordRecording } = await import('../../scripts/lib/recorded-password-accounts.mjs');
     const { compilePasswordChangeScenario } = await import('../../scripts/lib/password-change-scenario.mjs');
     const { createHash } = await import('node:crypto');
@@ -453,6 +466,19 @@ test('the selected recording runs once in each isolated account window and repor
         assert.ok(!report.includes(newPassword));
         assert.ok(!report.includes('local-test-only'));
     }
+    for (const account of ['single', 'rejected']) {
+        setReplayPasswordSource(({binding}) => binding === 'currentPassword' ? 'local-test-only' : newPassword);
+        const single = await run(await browser.newPage(), item, {
+            replayLoginUser:account, freshSession:true, authenticated:false, fixedLoginPassword:true,
+        });
+        if (account === 'single') {
+            assert.equal(single.passwordChangeConfirmed, true, single.reason);
+            assert.equal(single.passwordChangeAccount, account);
+        } else {
+            assert.equal(single.status, '失败');
+            assert.equal(single.passwordChangeConfirmed, undefined);
+        }
+    }
 });
 
 test('standalone login keeps inputs on the login form and submits only once', async (t) => {
@@ -502,4 +528,51 @@ test('standalone login keeps inputs on the login form and submits only once', as
     assert.notEqual(rejected.status, '通过');
     assert.equal(await wrongPage.locator('input').inputValue(), '');
     assert.equal(requests.length, 4);
+});
+
+test('account login follows the visible business page and reports blocking login screens', async t => {
+    const { browser, pages, origin, run } = await setup(t);
+    const row = {
+        id: 'REC-001', key: 'Sheet:2', url: origin + '/signin', title: '账号登录',
+        steps: '在「Account」输入框中输入「member」\n使用本项目为该登录账号保存的密码\n点击「Login」按钮',
+        expected: '页面显示「Organization Management」',
+    };
+    const check = async (script, entryPath = '/signin') => {
+        const entryRow = { ...row, url: origin + entryPath };
+        pages.set(entryPath.split('#')[0], '<form action="/fixture-write"><input placeholder="Account"><input type="password"><button>Login</button></form>' +
+            '<script>document.querySelector("form").onsubmit=async e=>{e.preventDefault();' + script + '}</script>');
+        const page = await browser.newPage();
+        try {
+            return await run(page, entryRow, { ownedLogin: recordedLoginCase(entryRow, origin),
+                loadLoginPassword: () => 'fixture-only', pageTimeout: 1000, headless: true });
+        } finally { await page.close(); }
+    };
+    const submit = member => "await fetch('/fixture-write',{method:'POST',body:'member=" + member + "'});";
+    const enter = "history.pushState({},'', '/home');document.body.innerHTML='<main>My inbox</main>';";
+    const passed = await check(submit('accepted') + enter);
+    assert.equal(passed.status, '通过', passed.reason);
+    assert.equal(passed.expected, '点击登录后离开登录页 URL');
+    // The login verdict follows what the user can actually access even when
+    // an observed request gives a conflicting or unreadable response.
+    const entered = await check(submit('rejected') + enter);
+    assert.equal(entered.status, '通过', entered.reason);
+    const rejected = await check("document.body.insertAdjacentHTML('beforeend','<div role=alert>Login Failed</div>');");
+    assert.match(rejected.reason, /Login Failed/);
+    const stayed = await check(submit('accepted'));
+    assert.match(stayed.reason, /仍停留在登录页 URL/);
+    const delayed = await check("await fetch('/metrics',{method:'POST'});history.pushState({},'', '/home');" +
+        "document.body.replaceChildren();setTimeout(()=>document.body.innerHTML='<main>My inbox</main>', 250);");
+    assert.equal(delayed.status, '通过', delayed.reason);
+    const blank = await check("history.pushState({},'', '/home');document.body.replaceChildren();");
+    assert.equal(blank.status, '通过', blank.reason);
+    const query = await check("history.pushState({},'', '?returnUrl=/home');");
+    assert.match(query.reason, /仍停留在登录页 URL/);
+    const custom = await check(enter, '/tenant/identity/start');
+    assert.equal(custom.status, '通过', custom.reason);
+    const paramRoute = await check("history.replaceState({},'', '?view=inbox');document.body.replaceChildren();", '/app?view=signin');
+    assert.equal(paramRoute.status, '通过', paramRoute.reason);
+    const hash = await check("location.hash='/home';document.body.replaceChildren();", '/portal#/access');
+    assert.equal(hash.status, '通过', hash.reason);
+    const change = await check("document.body.innerHTML='<div>Change Password</div><input type=password><input type=password><button>Modify</button>';");
+    assert.match(change.reason, /站点要求修改密码/);
 });

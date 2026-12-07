@@ -1,3 +1,4 @@
+import { armNavigationClick, beginNavigationResponse } from './navigation-response.mjs';
 import { installClickTasks, trackClickRequests } from './click-requests.mjs';
 import {
     attachReplayLogin,
@@ -447,6 +448,8 @@ export class Workflow {
                 this.attemptState.writeSequence = this.pendingWrites.sequence;
             }
         }
+        if (this.navigationSample)
+            await armNavigationClick(this.navigationSample, this.page, locator, step.target.role);
         await this.safeClick(locator, step.target.name);
     }
     async verifyWrite(step) {
@@ -1157,6 +1160,7 @@ export class Workflow {
         if (['save', 'delete', 'confirm'].includes(lastClick?.purpose))
             await this.waitModalClosed();
         await this.pendingWrites.wait(this.config.pageTimeout || 8000);
+        if (this.navigationSample) this.navigationSample.finishNavigation = await beginNavigationResponse(this.page, null, { reload: true });
         await this.page.reload({ waitUntil: 'domcontentloaded' });
         await waitForReady(this.page, { timeout: this.config.pageTimeout });
         this.record({ kind: 'reload' });
@@ -1604,6 +1608,7 @@ export class Workflow {
                         };
                         this.diagnostics.setStep(c.failedStep);
                         const stepStarted = performance.now();
+                        this.navigationSample = this.config.loadTiming ? {} : null;
                         let completed = false;
                         try {
                             await runReplayOperation(
@@ -1627,11 +1632,15 @@ export class Workflow {
                             await this.config.loadTiming?.ready(this.page, index + 1);
                             completed = true;
                         } finally {
+                            const durationMs = performance.now() - stepStarted;
+                            const responseMs = await this.navigationSample?.finishNavigation?.();
+                            this.navigationSample = null;
                             await this.config.loadTiming?.record(
                                 index + 1,
                                 step.target?.name || step.kind,
-                                performance.now() - stepStarted,
+                                durationMs,
                                 completed,
+                                responseMs,
                             );
                         }
                         c.failedStep = null;

@@ -123,3 +123,22 @@ test('response time is advisory by default and enforced per sample in performanc
     phase.rounds = [];
     assert.equal(summarizeLoad(result)[0].ok, false);
 });
+
+test('navigation SLA only evaluates measured visible responses and keeps total and throughput', () => {
+    const samples = [400, null, 5400].map(responseMs => ({
+        index: 1, ok: true, durationMs: 14000, at: 1, responseMs,
+    }));
+    const result = {steps: [{index: 1, slaSeconds: 5}], phases: [{target: {rounds: 3},
+        online: [], startedAt: 0, measurementMs: 20000, rounds: samples.map(sample =>
+            ({ok: true, startMs: 0, endMs: 14000, steps: [sample]}))}]};
+    const stats = () => summarizeLoad(result)[0];
+    const step = stats().steps[0];
+    assert.deepEqual([step.averageMs, step.p95Ms, step.aboveTarget, step.totalAverageMs],
+        [2900, 5400, 1, 14000]);
+    assert.deepEqual([step.measured, step.success, step.missing, step.inWindow], [2, 3, 1, 3]);
+    for (const sample of samples) sample.responseMs = null;
+    assert.equal(stats().steps[0].status, '未测得页面显示时间');
+    assert.equal(stats().ok, true);
+    result.performanceAcceptance = true;
+    assert.equal(stats().ok, false);
+});

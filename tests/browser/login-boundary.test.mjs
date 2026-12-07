@@ -106,3 +106,34 @@ test('an explicit rotated password overrides stored credentials and is written a
         (await loadLoginCredentials(credentialRoot, loginUrl, config.user)).password === current,
     );
 });
+
+test('a recorded submission follows the observed SPA entry and rejects document errors', async t => {
+    const { submitRecordedLogin } = await import('../../scripts/lib/login-result.mjs');
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const entry = 'http://portal.example.test/access?view=entry';
+    await page.route(entry, route => route.fulfill(html(
+        '<input type="password"><button>Continue</button><script>' +
+        'document.querySelector("button").onclick=()=>{history.pushState(null,"","?view=processing");' +
+        'setTimeout(()=>{document.body.textContent="Workspace";history.replaceState(null,"","?view=workspace")},250)}</script>',
+    )));
+    await page.goto(entry);
+    assert.equal(await submitRecordedLogin(page, page.getByRole('button'), { timeout: 1500 }), true);
+    assert.match(page.url(), /view=workspace$/);
+
+    const hashEntry = 'http://portal.example.test/shell';
+    await page.route(hashEntry, route => route.fulfill(html(
+        '<input type="password"><button onclick="location.hash=\'#/desk\';document.body.textContent=\'Workspace\'">Continue</button>',
+    )));
+    await page.goto(hashEntry + '#/identify');
+    assert.equal(await submitRecordedLogin(page, page.getByRole('button'), { timeout: 1500 }), true);
+    assert.match(page.url(), /#\/desk$/);
+
+    await page.route('**/unavailable', route => route.fulfill({ ...html('Unavailable'), status: 503 }));
+    await page.route(entry, route => route.fulfill(html(
+        '<form action="/unavailable" method="post"><input type="password"><button>Continue</button></form>',
+    )));
+    await page.goto(entry);
+    await assert.rejects(submitRecordedLogin(page, page.getByRole('button'), { timeout: 1500 }), /HTTP 503/);
+});

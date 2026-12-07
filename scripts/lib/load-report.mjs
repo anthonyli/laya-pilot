@@ -6,9 +6,11 @@ import { publishLatestReport, writeReportSheets } from './run-index.mjs';
 function summarizeStep(def, phase, performanceAcceptance) {
     const rounds = phase.rounds;
     const samples = rounds.flatMap((r) => r.steps.filter((s) => s.index === def.index));
-    const times = samples
-        .filter((s) => s.ok)
-        .map((s) => s.durationMs)
+    const successful = samples.filter(s => s.ok);
+    const navigation = samples.some(s => Object.hasOwn(s, 'responseMs'));
+    const times = successful
+        .map(s => navigation ? s.responseMs : s.durationMs)
+        .filter(Number.isFinite)
         .sort((a, b) => a - b);
     const average = times.length ? times.reduce((sum, t) => sum + t, 0) / times.length : null;
     const limit = def.slaSeconds * 1000;
@@ -22,13 +24,18 @@ function summarizeStep(def, phase, performanceAcceptance) {
         perHour,
         tps: perHour / 3600,
         inWindow,
-        success: times.length,
-        failures: samples.length - times.length,
+        success: successful.length,
+        failures: samples.length - successful.length,
+        navigation,
+        measured: times.length,
+        missing: successful.length - times.length,
+        totalAverageMs: successful.length ? successful.reduce((sum, s) => sum + s.durationMs, 0) / successful.length : null,
         averageMs: average,
         p95Ms: times[Math.ceil(times.length * 0.95) - 1] ?? null,
         maxMs: times.at(-1) ?? null,
         aboveTarget,
-        status: average === null ? '无有效样本' : !aboveTarget ? '通过' : performanceAcceptance ? '未达标' : '耗时警告',
+        status: !successful.length ? '无有效样本' : aboveTarget ? (performanceAcceptance ? '未达标' : '耗时警告') :
+            times.length < successful.length ? (times.length ? '部分未测得页面显示时间' : '未测得页面显示时间') : '通过',
     };
 }
 
@@ -63,7 +70,7 @@ export function summarizeLoad(result) {
             p.rounds.length > 0 &&
             success.length === p.rounds.length &&
             steps.length > 0 &&
-            steps.every(s => s.success > 0 && !s.failures && (!result.performanceAcceptance || !s.aboveTarget));
+            steps.every(s => s.success > 0 && !s.failures && (!result.performanceAcceptance || (!s.aboveTarget && !s.missing)));
         return {
             name: p.name,
             startedAt: p.startedAt,
@@ -188,6 +195,10 @@ function reportTables(result, summary, traces) {
                 '超过目标次数',
                 '超过目标占比（%）',
                 '结果',
+                '计时口径',
+                '计时样本',
+                '未测得次数',
+                '平均步骤总耗时（秒）',
             ],
             rows: summary.flatMap((s) =>
                 s.steps.map((step) => [
@@ -206,8 +217,12 @@ function reportTables(result, summary, traces) {
                         ms == null ? null : number(ms / 1000, 3),
                     ),
                     step.aboveTarget,
-                    step.success ? number((100 * step.aboveTarget) / step.success) : null,
+                    (step.measured ?? step.success) ? number(100 * step.aboveTarget / (step.measured ?? step.success)) : null,
                     step.status,
+                    step.navigation ? '目标内容可见' : '步骤总耗时',
+                    step.measured ?? step.success,
+                    step.missing ?? 0,
+                    step.success ? number((step.totalAverageMs ?? step.averageMs) / 1000, 3) : null,
                 ]),
             ),
         },
@@ -460,7 +475,10 @@ function diagnosisHtml(result, traces, summary) {
         new Set(traces.filter(t => t.round.loggedOut).map(t => t.round.account)).size + ' 个账号');
     const perf = summary.flatMap(phase => phase.steps.filter(step => step.aboveTarget > 0)
         .map(step => '<li>' + escape(phase.name) + ' · 第 ' + step.index + ' 步 ' + escape(step.name) +
-            '，' + step.aboveTarget + '/' + step.success + ' 次超标，平均 ' + number(step.averageMs / 1000) + ' 秒，目标 ' + escape(step.slaSeconds) + ' 秒。</li>'));
+            '，' + step.aboveTarget + '/' + (step.measured ?? step.success) + ' 次超标，平均 ' + number(step.averageMs / 1000) + ' 秒，目标 ' + escape(step.slaSeconds) + ' 秒。</li>'));
+    const unmeasured = summary.flatMap(phase => phase.steps.filter(step => step.missing > 0)
+        .map(step => '<li>' + escape(phase.name) + ' · 第 ' + step.index + ' 步 ' + escape(step.name) +
+            '，' + step.missing + '/' + step.success + ' 次成功操作未测得页面显示时间。</li>'));
     const timelines = result.workbook ? '<h2>按账号查看回放</h2>' + traces.map(t => {
         const round = t.round;
         const heading = [round.account, ...(result.phases.length > 1 ? [t.phase] : []), '第 ' + round.number + ' 轮',
@@ -470,7 +488,10 @@ function diagnosisHtml(result, traces, summary) {
             ...(round.loggedOut ? ['已退出登录'] : [])];
         const cases = t.rows.map(({item, sample, steps, status, issues}) => {
             const actions = steps.map(({def, run}) => '<li>第 ' + def.index + ' 步 · ' + escape(run?.name || def.name) +
-                ' · ' + (run ? (run.ok ? '操作成功' : '操作失败') + ' · ' + number(run.durationMs / 1000) + ' 秒' : '无执行记录') + '</li>');
+                ' · ' + (run ? (run.ok ? '操作成功' : '操作失败') +
+                (Object.hasOwn(run, 'responseMs') ? ' · ' + (run.responseMs == null ? '未测得页面显示时间' :
+                    '目标内容可见 ' + number(run.responseMs / 1000, 3) + ' 秒') : '') +
+                ' · 步骤总耗时 ' + number(run.durationMs / 1000, 3) + ' 秒' : '无执行记录') + '</li>');
             return '<tr><td>' + escape(item.id) + '<br>' + escape(status) + '</td><td><strong>' + escape(item.label) +
                 '</strong>' + (sample?.searchName ? '<p>搜索名称 · ' + escape(sample.searchName) + '</p>' : '') +
                 (actions.length ? '<ul>' + actions.join('') + '</ul>' : '') +
@@ -488,5 +509,6 @@ function diagnosisHtml(result, traces, summary) {
     return (result.loginCase ? '' : '<h2>执行结果</h2><p>' + escape(overview.join(' · ')) + '</p>') +
         (issues.length ? '<h2>哪里未通过</h2>' + issues.join('') : '') +
         (warnings.length ? '<h2>脚本警告</h2><ul>' + warnings.join('') + '</ul>' : '') +
-        (perf.length ? '<h2>' + (result.performanceAcceptance ? '性能验收未达标' : '响应时间警告') + '</h2><ul>' + perf.join('') + '</ul>' : '') + timelines;
+        (perf.length ? '<h2>' + (result.performanceAcceptance ? '性能验收未达标' : '响应时间警告') + '</h2><ul>' + perf.join('') + '</ul>' : '') +
+        (unmeasured.length ? '<h2>未测得页面显示时间</h2><ul>' + unmeasured.join('') + '</ul>' : '') + timelines;
 }

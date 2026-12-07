@@ -1,4 +1,5 @@
 import { passwordFormGroups, waitForRecordedPassword } from './recorded-password-input.mjs';
+import { withRecordedLoginForm } from './login-form.mjs';
 import { hasReplayPasswordSource, takeReplayPassword } from './interactive-replay.mjs';
 
 // Keep element references inside the original document. Only the values explicitly supplied by
@@ -142,7 +143,20 @@ export class VisiblePasswordChange {
         const { login, change } = this.scenario;
         if (new URL(page.url()).origin !== this.origin) throw Error('密码输入页面不属于当前项目。');
         if (login?.field.step === step) {
-            await waitForRecordedPassword(page, spec.position, spec.count, 'current', this.origin, undefined, this.config.replayLoginUser || this.config.user);
+            const account = this.config.replayLoginUser || this.config.user;
+            if (this.config.fixedLoginPassword && this.config.privatePasswordRow === this.rowKey) {
+                if (!account || this.loginInput?.value !== account) throw Error('登录账号与本次回放不一致。');
+                await withRecordedLoginForm(page, {
+                    entryUrl: this.scenario.entryUrl, bindEntryRoute: true,
+                    account, accountField: login.account.name, submit: login.submit.name,
+                }, 'click', async ({ secret }) => {
+                    const value = await takeReplayPassword(this.origin, this.rowKey, 'currentPassword');
+                    if (!value) throw Error('无法取得此用例的登录旧密码。');
+                    await secret.fill(value);
+                });
+            } else {
+                await waitForRecordedPassword(page, spec.position, spec.count, 'current', this.origin, undefined, account);
+            }
             this.interactiveLogin = true;
             return;
         }

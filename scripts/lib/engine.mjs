@@ -13,7 +13,9 @@ import { waitForRecordedPassword } from './recorded-password-input.mjs';
 import { compilePasswordChangeScenario } from './password-change-scenario.mjs';
 import { VisiblePasswordChange } from './visible-password-change.mjs';
 import { hasReplayPasswordSource, takeReplayPassword } from './interactive-replay.mjs';
-import { loginAccountName, withRecordedLoginForm, loginFormProbe } from './login-form.mjs';
+import { submitRecordedLogin } from './login-result.mjs';
+import { observePasswordReceipt, confirmedPasswordChange } from './password-receipt.mjs';
+import { loginAccountName, recordedLoginCase, withRecordedLoginForm, loginFormProbe } from './login-form.mjs';
 import { replayTabs } from './replay-tabs.mjs';
 import { MissingClickReview, missingClick } from './replay-missing-click.mjs';
 import { selectOptionChoices } from './ui-adapter-select.mjs';
@@ -81,6 +83,7 @@ import {
     Halt,
     isAreaSwitch,
     expectation,
+    loginExpectation,
     lines,
     variables,
     parseData,
@@ -89,6 +92,7 @@ import {
     quoted,
 } from './language.mjs';
 import { observe, target, settle, assertionTarget, discoverRowLabels } from './dom.mjs';
+import { armNavigationClick, beginNavigationResponse } from './navigation-response.mjs';
 import { waitForReady, readTables } from './readiness.mjs';
 import { configureControlBindings } from './control-bindings.mjs';
 import { matchReplayTarget, modelOrRules } from './replay-model.mjs';
@@ -680,6 +684,7 @@ export class Engine {
             found = {
                 locator,
                 opener,
+                childLink: nextLink,
                 nextLink:
                     navigation && nextLink
                         ? container
@@ -774,6 +779,9 @@ export class Engine {
                 ancestors: cascade?.ancestors,
             };
             const opensLink = found.nextLink && (await found.nextLink.count()) === 0;
+            if (this.clickStep && this.config.loadTiming && recordedRole !== 'fieldSelect')
+                await armNavigationClick(this.clickStep, this.page, found.locator, found.control.role,
+                    recordedRole, found.childLink);
             if (recordedRole === 'fieldSelect')
                 await clickRecordedSelectTrigger(found.locator, this.selectMarkup);
             else if (recordedRole === 'popupItem')
@@ -994,6 +1002,12 @@ export class Engine {
         const reuse = this.pristine && this.page.url() === u.href;
         this.pristine = false;
         const changed = !reuse && (force || this.page.url() !== u.href);
+        if (this.clickStep && this.config.loadTiming) {
+            await this.clickStep.finishNavigation?.();
+            this.clickStep.finishNavigation = changed
+                ? await beginNavigationResponse(this.page, null, { reload: this.page.url() === u.href })
+                : async () => null;
+        }
         if (changed) {
             this.navFailureStart = this.failures.length;
             this.navigationCount++;
@@ -1476,15 +1490,26 @@ export class Engine {
         }
         if (this.config.ownedLogin && (verb === 'fill' || verb === 'click')) {
             const login = this.config.ownedLogin;
-            await withRecordedLoginForm(this.page, login, verb, async ({ identity, button }) => {
+            await withRecordedLoginForm(this.page, login, verb, async ({ identity, secret, button }) => {
                 if (verb === 'fill') await identity.fill(login.account);
-                else await button.click();
+                else if (this.verifyLoginSubmission) {
+                    if (this.config.loadLoginPassword && !await secret.evaluate(
+                        (input, expected) => input.value === expected, this.config.loadLoginPassword(),
+                    )) throw Error('登录表单中的密码在提交前发生了变化。');
+                    this.loginProof = await submitRecordedLogin(this.page, button, {
+                        timeout: this.config.pageTimeout ?? 18000,
+                    });
+                } else await button.click();
             });
             control = { name: spec.target, role: verb === 'fill' ? 'textbox' : 'button' };
             await settle(this.page, this.config.delay);
         } else if (verb === 'click' && this.passwordChange && this.passwordChange.scenario.change.submit.step === this.stepNumber) {
             const button = await this.passwordChange.submitButton(this.page);
             try {
+                if (this.config.privatePasswordRow === this.passwordChange.rowKey && this.passwordChange.loginInput &&
+                    !this.config.onPasswordReplayStep && hasReplayPasswordSource()) {
+                    this.passwordChange.receipt = await observePasswordReceipt(this.page, this.passwordChange.scenario.change.submit);
+                }
                 control = await this.clickTarget({locator:button,control:{name:spec.target,role:'button'}},text);
             } finally {
                 await button.dispose();
@@ -1574,7 +1599,7 @@ export class Engine {
             const click = () =>
                 this.directClick(spec.target, text, {
                     ...spec,
-                    nextLink,
+                    nextLink: nextLink || spec.childLink || (spec.recordedRole === 'graphicMenu' && describe(nextText).target),
                     popupOrigin: describe(nextText).origin,
                 });
             if (spec.verifyCreate) {
@@ -1813,6 +1838,9 @@ export class Engine {
             await found.waitFor({ state: 'visible', timeout: this.config.assertTimeout });
             return { text, kind: 'visible-record-name', status: '通过', reason: '详情页显示「' + name + '」' };
         }
+        if (text === loginExpectation && this.verifyLoginSubmission)
+            return { text, kind: 'login', status: this.loginProof ? '通过' : '未验证',
+                reason: this.loginProof ? '已离开登录页 URL' : '登录结果未确认' };
         if (text === '登录表单可见') {
             const origin = new URL(this.config.url).origin;
             const check = `location.origin === ${JSON.stringify(origin)} && (${loginFormProbe})`;
@@ -2205,6 +2233,9 @@ export class Engine {
         this.completedCreatedRecord = null;
         this.createdRecord = null;
         this.current = c;
+        this.loginProof = null;
+        this.verifyLoginSubmission = this.config.ownedLogin &&
+            Boolean(recordedLoginCase(c, this.config.url, this.config.data));
         this.review = lines(c.steps).includes(missingClick) ? new MissingClickReview() : null;
         this.actions = 0;
         this.caseStepLimit = useRecordedStepCount ? Infinity : this.config.maxSteps;
@@ -2291,6 +2322,10 @@ export class Engine {
             const templateSteps = lines(c.steps);
             let steps = lines(variables(c.steps, data));
             let expected = lines(variables(c.expected, data));
+            if (this.verifyLoginSubmission) {
+                expected = [loginExpectation];
+                result.expected = loginExpectation;
+            }
             this.randomTextSteps = this.config.randomText
                 ? variableRecordedTextSteps(c, data, templateSteps, steps, expected)
                 : null;
@@ -2455,6 +2490,7 @@ export class Engine {
                             text = `直达录制业务入口 ${businessEntry.url}`;
                             console.log('  ' + text);
                         } else if (legacyEntry && index === 0 && this.page.url() === c.url) {
+                            if (this.config.loadTiming) clickStep.finishNavigation = async () => null;
                             this.events.push({
                                 phase: 'step',
                                 action: 'already-on-page',
@@ -2483,7 +2519,10 @@ export class Engine {
                         throw error;
                     } finally {
                         this.clickStep = null;
+                        const finishNavigation = clickStep.finishNavigation;
+                        delete clickStep.finishNavigation;
                         const durationMs = Math.round(performance.now() - stepStarted);
+                        const responseMs = await finishNavigation?.();
                         if (
                             healthExpected.length &&
                             this.diagnostics &&
@@ -2505,6 +2544,7 @@ export class Engine {
                             .filter(Boolean);
                         const sequence = await capture({
                             ...clickStep,
+                            ...(responseMs !== undefined && {responseMs}),
                             durationMs,
                             ...(notes.length && { notes }),
                             phase: 'step',
@@ -2518,6 +2558,7 @@ export class Engine {
                             templateSteps[index],
                             durationMs,
                             status === '已完成',
+                            responseMs,
                         );
                         for (const event of this.events.slice(firstEvent))
                             event.evidence_sequence = sequence;
@@ -2711,6 +2752,16 @@ export class Engine {
         this.fieldMatches.clear();
         await this.review?.handle?.dispose();
         this.review = null;
+        if (this.passwordChange?.receipt) {
+            const submission = await this.passwordChange.receipt();
+            if (confirmedPasswordChange(submission, result)) {
+                result.passwordChangeConfirmed = true;
+                result.passwordChangeAccount = this.passwordChange.loginInput.value;
+            } else if (submission === 'rejected') {
+                result.status = '失败';
+                result.reason = '站点拒绝了本次改密提交。';
+            }
+        }
         await this.passwordChange?.dispose();
         this.passwordChange = null;
         if (

@@ -4,6 +4,7 @@ import readline from 'node:readline/promises';
 import { writePrivateJson } from './run-state.mjs';
 import { waitForReady, switchLanguage } from './readiness.mjs';
 import { loginAccountName, loginButtonName } from './login-form.mjs';
+import { submitRecordedLogin } from './login-result.mjs';
 import { registerSecret } from './diagnostics.mjs';
 import { loadLoginCredentials, saveLoginCredentials } from './credentials.mjs';
 
@@ -53,6 +54,7 @@ async function submitLogin(page, config, credentials, readSecret, chooseTarget) 
         config.preferPassword || !credentials ? await readSecret() : credentials.password,
     );
     if (typeof password !== 'string' || !password) throw Error('本次登录缺少密码。');
+    let submitted = false;
     const handles = [];
     const bind = async (locator) => {
         const handle = await locator.elementHandle({ timeout });
@@ -104,7 +106,7 @@ async function submitLogin(page, config, credentials, readSecret, chooseTarget) 
                     passwordInput,
                     submit,
                     origin,
-                    route: loginRoute(loginUrl || attemptedUrl),
+                    route: loginRoute(attemptedUrl),
                 },
             );
             if (!valid) throw Error('登录表单或提交站点已改变。');
@@ -122,15 +124,20 @@ async function submitLogin(page, config, credentials, readSecret, chooseTarget) 
         }
         await validateForm();
         // A retry of this whole block could submit the same credentials twice.
-        await submit.click({ timeout });
-        await page.locator('input[type=password]:visible').waitFor({ state: 'hidden', timeout });
-    } catch {
-        throw Error(
-            '自动登录未成功，当前登录态仍然失效。请检查账号密码或登录页是否要求验证码，重新登录一次可更新本地凭据。',
-        );
+        const filled = await page.evaluate(({ accountInput, passwordInput, accountValue, password }) =>
+            accountInput.value === accountValue && passwordInput.value === password,
+            { accountInput, passwordInput, accountValue, password });
+        if (!filled) throw Error('登录表单在提交前发生变化');
+        submitted = true;
+        if (config.acceptLoginLanding) await submitRecordedLogin(page, submit, { timeout });
+        else await submit.click({ timeout });
+    } catch (error) {
+        if (submitted) throw error;
+        throw Error('自动登录未成功：未能在同一登录表单完成填写和提交。');
     } finally {
         await Promise.allSettled(handles.map((handle) => handle.dispose()));
     }
+    if (!config.acceptLoginLanding) await page.locator('input[type=password]:visible').waitFor({ state: 'hidden', timeout });
     return { account: accountValue, password, loginUrl: loginUrl || attemptedUrl, recipe };
 }
 
@@ -345,6 +352,9 @@ export async function ensureAuthentication(page, config, readSecret, chooseTarge
         if (credentials)
             console.log('AUTH 登录态需要更新，正在使用此站点和账号的已保存凭据重新登录。');
         submitted = await submitLogin(page, config, credentials, readSecret, chooseTarget);
+        // Load execution opens the business URL separately. A saved entry can be
+        // the site root, which redirects to both the login form and the user's home.
+        if (config.acceptLoginLanding) return 'logged-in';
     } else if (restored) {
         if (await passwordVisible())
             throw Error(

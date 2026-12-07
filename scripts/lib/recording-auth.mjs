@@ -76,7 +76,7 @@ export async function recordedLandingProof(page, login, configuredCheck) {
     const origin = new URL(login.url).origin;
     const proof = await page
         .evaluate(
-            ({ origin, configuredCheck, publicLabels, loginPasswordSelector }) => {
+            ({ origin, configuredCheck, publicLabels, loginPasswordSelector, confirmedSubmit, loginUrl }) => {
                 if (location.origin !== origin) return null;
                 const visible = (element) =>
                     element.getClientRects().length &&
@@ -97,6 +97,9 @@ export async function recordedLandingProof(page, login, configuredCheck) {
                     )
                 )
                     return null;
+                const pending = /^(?:loading|redirecting|please wait|加载中|正在跳转|请稍候)[.。… ]*$/i;
+                if (confirmedSubmit && /\b(?:forbidden|unauthorized|access denied|page not found)\b|无权访问|访问被拒绝/i.test(document.title))
+                    return null;
                 const checks = [];
                 if (configuredCheck) checks.push(configuredCheck);
                 else {
@@ -114,7 +117,8 @@ export async function recordedLandingProof(page, login, configuredCheck) {
                             !label ||
                             label.length > 80 ||
                             publicLabels.includes(label) ||
-                            /login|sign in|password|登录|密码|error|错误|验证码/i.test(label)
+                            /login|sign in|password|登录|密码|error|错误|验证码/i.test(label) ||
+                            (confirmedSubmit && pending.test(label))
                         )
                             continue;
                         const role =
@@ -128,12 +132,24 @@ export async function recordedLandingProof(page, login, configuredCheck) {
                         }
                     }
                 }
+                const route = location.origin + location.pathname +
+                    (/^#!?\//.test(location.hash) ? location.hash.split('?')[0] : '');
+                if (confirmedSubmit && !configuredCheck && route !== loginUrl) {
+                    for (const selector of ['main', '[role=main]', 'table', '[role=grid]', '[role=tabpanel]', '.ant-layout-content']) {
+                        const regions = [...document.querySelectorAll(selector)].filter(visible);
+                        const content = regions.length === 1 && regions[0].innerText.trim();
+                        if (content && !pending.test(content) && !rejected.test(content) &&
+                            !regions[0].closest('[aria-busy=true]')) checks.push(selector + ':visible');
+                    }
+                }
                 return { checks: [...new Set(checks)], landingUrl: location.href };
             },
             {
                 origin,
                 configuredCheck,
                 publicLabels: login.publicLabels || [],
+                confirmedSubmit: login.confirmedSubmit === true,
+                loginUrl: authRoute(login.url),
                 loginPasswordSelector,
             },
         )

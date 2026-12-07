@@ -478,7 +478,9 @@ export function actionCriteria(spec) {
             .concat([['停止', en ? 'Stop without performing any action' : '不执行']]),
     );
 }
+export const loginExpectation = '点击登录后离开登录页 URL';
 export function expectation(text) {
+    if (text === loginExpectation) return { kind: 'login' };
     const destination = text.match(/^已(到达录制页面|选中录制区域)「([^」]+)」$/);
     if (destination)
         return {

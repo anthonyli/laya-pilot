@@ -9,7 +9,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
-import { attachRecordedCases, exportRecording } from '../../scripts/lib/recorded-excel.mjs';
+import { attachRecordedCases, exportRecording, writeRecordedCases } from '../../scripts/lib/recorded-excel.mjs';
+import { saveLoginCredentials } from '../../scripts/lib/credentials.mjs';
 import { findRecordingAuth } from '../../scripts/lib/recording-auth.mjs';
 import { captureRecording } from '../../scripts/lib/recording-capture.mjs';
 import { generateRecordedCases } from '../../scripts/lib/recording-cases.mjs';
@@ -48,15 +49,21 @@ async function startSite(t, accounts) {
                 Location: '/app',
                 'Set-Cookie': `sid=${id}; Path=/; HttpOnly; SameSite=Lax`,
             }).end();
+        } else if (req.url === '/logout') {
+            sessions.delete(session);
+            res.writeHead(302, { Location: '/login' }).end();
+        } else if (req.url === '/') {
+            res.writeHead(302, { Location: user ? '/app' : '/login' }).end();
         } else if (req.url === '/login') {
             res.end(loginForm);
         } else if (req.url === '/app' || req.url === '/area') {
             if (!user) {
                 res.writeHead(302, { Location: '/login' }).end();
             } else if (req.url === '/app') {
-                res.end(
-                    `<h1>${page.heading}</h1><button role="tab" onclick="fetch('/area').then(r=>r.text()).then(t=>document.querySelector('output').textContent=t)">Run Area</button><output></output>`,
-                );
+                const content = `<h1>${page.heading}</h1><button role="tab" onclick="fetch('/area').then(r=>r.text()).then(t=>document.querySelector('output').textContent=t)">Run Area</button><output></output><a href="/logout">Log Out</a>`;
+                res.end(page.delayMs
+                    ? `<body><script>setTimeout(()=>document.body.innerHTML=${JSON.stringify(content)},${page.delayMs})</script></body>`
+                    : content);
             } else {
                 visits.push(user);
                 res.end('Area ready');
@@ -383,3 +390,100 @@ test(
         await checkArtifacts(cwd, [...accounts.values()]);
     },
 );
+
+
+test('parallel login reuses each reachable session and signs in again after logout', {timeout: 90000}, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'laya-load-login-'));
+    t.after(() => fs.rm(root, {recursive:true, force:true}));
+    const accounts = new Map([['one', randomUUID()], ['two', randomUUID()]]);
+    const site = await startSite(t, accounts);
+    site.page.delayMs = 1200;
+    const entry = new URL('/', site.url).href;
+    const excel = path.join(root, 'login.xlsx');
+    await writeRecordedCases([{
+        id: 'REC-001', title: '登录', url: entry, data: '',
+        steps: '在「Account」输入框中输入「one」\n使用本项目为该登录账号保存的密码\n点击「Login」按钮',
+        expected: '点击登录后离开登录页 URL',
+    }], excel, python);
+    for (const [account, password] of accounts)
+        await saveLoginCredentials(root, site.url, account, {loginUrl:entry, password});
+    const plan = {role:'QA', url:site.url, accounts:[...accounts.keys()], case:'REC-001', excel,
+        concurrency:2, slaSeconds:20, pageTimeout:4000, phases:[{name:'登录',rounds:2}], python};
+    await fs.writeFile(path.join(root, 'plan.json'), JSON.stringify(plan));
+    const replay = async (name, expectedExit = 0) => {
+        try {
+            await exec(process.execPath, [path.join(project, 'bin/fa.mjs'), 'load-test', '--plan','plan.json','--out',name],
+                {cwd:root, env:{...process.env, LAYA_HOME:root, LAYA_DESKTOP_AUTH_ROOT:root}});
+            assert.equal(expectedExit, 0);
+        } catch (error) { assert.equal(error.code, expectedExit, error.stderr); }
+        const data = JSON.parse(await fs.readFile(path.join(root, name, 'load-results.json')));
+        return data.phases[0].rounds;
+    };
+    const first = await replay('first');
+    assert.ok(first.every(r => r.ok && r.authentication === '已登录并保存'), JSON.stringify(first));
+    assert.deepEqual(site.attempts.sort(), ['one','two']);
+    // Exercise the project copy as well as the separate concurrency cache.
+    const cache = path.join(root, 'load-sessions');
+    const one = await findRecordingAuth(cache, site.url, 'one');
+    const copy = path.join(root, path.relative(cache, one.authState));
+    await fs.mkdir(path.dirname(copy), {recursive:true});
+    await fs.rename(one.authState, copy);
+    site.attempts.length = 0;
+    assert.ok(site.sessions.delete(await sessionCookie(cache, site, 'two')));
+    const mixed = await replay('mixed');
+    assert.deepEqual(mixed.map(r => [r.account,r.ok,r.authentication]), [
+        ['one',true,'已复用账号会话'], ['two',true,'已登录并保存'],
+    ]);
+    assert.deepEqual(site.attempts, ['two']);
+    site.attempts.length = 0;
+    assert.ok(site.sessions.delete(await sessionCookie(cache, site, 'two')));
+    accounts.set('two', randomUUID());
+    const denied = await replay('denied', 1);
+    assert.deepEqual(denied.map(r => [r.account,r.ok]), [['one',true],['two',false]]);
+    assert.deepEqual(site.attempts, ['two']);
+
+    // The same site entry redirects signed-out users to the form, and signed-in
+    // users to their own home. One rejected account cannot block its peer's work.
+    await fs.rm(path.join(root, '.auth', 'recordings'), { recursive: true });
+    await fs.rm(cache, { recursive: true });
+    site.sessions.clear();
+    site.attempts.length = 0;
+    const business = path.join(root, 'business.xlsx');
+    await writeRecordedCases([{
+        id: 'B-1', title: '打开业务页', url: new URL('/app', site.url).href, data: '',
+        steps: '点击「Run Area」标签页', expected: '页面显示「Area ready」',
+    }, {
+        id: 'B-2', title: '退出账号', url: new URL('/app', site.url).href, data: '',
+        steps: '点击「Log Out」链接', expected: '登录表单可见',
+    }], business, python);
+    await fs.writeFile(path.join(root, 'plan.json'), JSON.stringify({
+        ...plan, url: entry, excel: business, case: 'B-1', wholeWorkbook: true,
+    }));
+    const businessRounds = await replay('business', 1);
+    assert.deepEqual(site.attempts.sort(), ['one','two']);
+    assert.deepEqual(businessRounds.map(r => [r.account,r.businessStarted,r.ok]), [
+        ['one',true,true], ['two',false,false],
+    ], JSON.stringify(businessRounds));
+    assert.equal(businessRounds[0].loggedOut, true);
+    const rejection = businessRounds[1];
+    assert.equal(rejection.steps.length, 0);
+    assert.match(rejection.reason, /Sign-in failed/i);
+    assert.match(rejection.notice, /Sign-in failed/i);
+    assert.match(rejection.reason, /POST .*\/login \(HTTP 200\)/);
+    assert.ok((await fs.stat(path.join(root, 'business', rejection.evidence))).size > 0);
+
+    // Both accounts now need a fresh submission. Verify serial and parallel
+    // execution against the same data, then verify reuse without another POST.
+    await saveLoginCredentials(root, entry, 'two', { loginUrl: entry, password: accounts.get('two') });
+    for (const concurrency of [1, 2]) {
+        site.sessions.clear();
+        site.attempts.length = 0;
+        await fs.writeFile(path.join(root, 'plan.json'), JSON.stringify({ ...plan, concurrency }));
+        const fresh = await replay('after-logout-' + concurrency);
+        assert.ok(fresh.every(r => r.ok && r.authentication === '已登录并保存'));
+        assert.deepEqual(site.attempts.sort(), ['one','two']);
+        const reused = await replay('repeat-' + concurrency);
+        assert.ok(reused.every(r => r.ok && r.authentication === '已复用账号会话'));
+        assert.deepEqual(site.attempts.sort(), ['one','two']);
+    }
+});

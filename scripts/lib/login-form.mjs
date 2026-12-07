@@ -135,6 +135,10 @@ export async function withRecordedLoginForm(page, login, verb, operate) {
             handles.push(await locator.elementHandle());
         }
         const [identity, secret, button] = handles;
+        // A configured entry can redirect to a form. Bind all later steps to the
+        // same observed form route, and always validate its configured origin.
+        if (login.followEntryRedirect && verb === 'fill') login.formUrl = page.url();
+        const formUrl = new URL(login.formUrl || login.entryUrl);
         const valid = await page.evaluate(
             ({ identity, secret, button, origin, expected, verifyAccount, entryRoute }) => {
                 const group = (el) =>
@@ -165,7 +169,7 @@ export async function withRecordedLoginForm(page, login, verb, operate) {
                 origin: new URL(login.entryUrl).origin,
                 expected: login.account,
                 entryRoute: login.bindEntryRoute
-                    ? new URL(login.entryUrl).pathname + new URL(login.entryUrl).hash.split('?')[0]
+                    ? formUrl.pathname + formUrl.hash.split('?')[0]
                     : null,
                 verifyAccount: verb !== 'fill',
             },

@@ -11,7 +11,8 @@ import { Laya } from './model.mjs';
 import { readCases, executeCase } from './workbook-replay-case.mjs';
 import { BrowserDiagnostics, eventLabel, informationalEmptyRead, safeText, safeUrl } from './diagnostics.mjs';
 import { captureFailureScreenshot, ensureAuthentication, loadAuthState, restoreSessionStorage } from './auth-state.mjs';
-import { authRoute, findRecordingAuth, rememberRecordingAuth } from './recording-auth.mjs';
+import { authRoute, findRecordingAuth, recordedLandingProof, rememberRecordingAuth } from './recording-auth.mjs';
+import { loginInterruption } from './login-result.mjs';
 import { loadLoginCredentials } from './credentials.mjs';
 import { schedulePhase, validateLoadPlan } from './load-plan.mjs';
 import { replayPasswordAccounts, requestReplayPassword, selectedPasswordRecording } from './recorded-password-accounts.mjs';
@@ -55,13 +56,14 @@ function stepTiming(plan, round, signal, offset = 0) {
             const selector = plan.steps?.[offset + index]?.readySelector;
             if (selector) await page.locator(selector).waitFor({ state: 'visible' });
         },
-        async record(index, label, durationMs, ok) {
+        async record(index, label, durationMs, ok, responseMs) {
             index += offset;
             const rule = plan.steps?.[index] || {};
             round.steps.push({
                 index,
                 name: rule.name || safeText(label),
                 durationMs,
+                ...(responseMs !== undefined && {responseMs}),
                 ok,
                 slaSeconds: rule.slaSeconds ?? plan.slaSeconds,
                 thinkSeconds: rule.thinkSeconds || 0,
@@ -71,6 +73,90 @@ function stepTiming(plan, round, signal, offset = 0) {
                 await delay(rule.thinkSeconds * 1000, undefined, { signal });
         },
     };
+}
+
+// Rendering the landing page and publishing browser storage can finish after the
+// login redirect. Only retry reading that state, never the form submission.
+async function persistLoadLogin(root, context, page, login, config, check, verified) {
+    const deadline = performance.now() + Math.min(config.pageTimeout, 8000);
+    do {
+        config.signal?.throwIfAborted();
+        if (page.isClosed()) throw Error('保存登录会话时页面已关闭');
+        const interruption = await page.evaluate(loginInterruption).catch(() => '');
+        if (interruption) throw Error(interruption);
+        try {
+            if (await rememberRecordingAuth(root, context, page, login, check)) return true;
+        } catch (error) {
+            if (['ENOSPC', 'EACCES', 'EROFS', 'EPERM'].includes(error.code)) return false;
+            if (!/execution context was destroyed|navigation|登录态保存期间站点已改变/i.test(error.message)) throw error;
+        }
+        if (verified) return false; // A previously verified snapshot is already available.
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        await delay(Math.min(200, remaining), undefined, { signal: config.signal });
+    } while (true);
+    if (new URL(page.url()).origin !== new URL(login.url).origin ||
+        await page.locator('input[type=password]:visible').count())
+        throw Error('登录后又返回了认证页面，会话未建立');
+    return false;
+}
+
+// Every candidate belongs to the selected project, origin and account. Discard
+// its entire browser context before trying a different snapshot or a fresh login.
+async function openSavedLogin(browser, roots, account, entry, config) {
+    const viewport = { width: 1500, height: 980 };
+    for (const root of roots) {
+        config.signal?.throwIfAborted();
+        let context, keep = false;
+        try {
+            const record = await findRecordingAuth(root, entry, account);
+            if (!record) continue;
+            const saved = await loadAuthState({ url: entry, authAccount: account, authState: record.authState });
+            if (!saved) continue;
+            context = await browser.newContext({ storageState: saved.storageState, viewport });
+            const page = await context.newPage();
+            const restore = await restoreSessionStorage(page, saved, { authSessionStorage: true });
+            const timeout = config.pageTimeout;
+            let response;
+            try {
+                response = await page.goto(record.info.landingUrl, { waitUntil: 'domcontentloaded', timeout });
+            } finally {
+                await restore?.dispose();
+            }
+            if (new URL(page.url()).origin !== saved.origin) continue;
+            const marker = page.locator(record.info.check);
+            const password = page.locator('input[type=password]:visible');
+            const login = { url: entry, account, confirmedSubmit: true };
+            if (response?.ok())
+                await marker.or(password).first().waitFor({ state: 'visible', timeout: Math.min(timeout, 5000) }).catch(() => {});
+            const onLanding = page.url() !== entry && authRoute(page.url()) === authRoute(record.info.landingUrl);
+            const verified = response?.ok() && (
+                await recordedLandingProof(page, login, record.info.check) ||
+                (onLanding && authRoute(page.url()) !== authRoute(entry) && await recordedLandingProof(page, login))
+            );
+            if (!verified) {
+                // The account may now land on a different module. Let its own login
+                // entry redirect it there, without submitting the credentials again.
+                if (await password.count()) continue;
+                response = await page.goto(entry, { waitUntil: 'domcontentloaded', timeout });
+                if (!response?.ok()) continue;
+                await Promise.race([
+                    page.waitForURL(url => url.href !== entry, { waitUntil: 'commit', timeout: Math.min(timeout, 5000) }),
+                    password.first().waitFor({ state: 'visible', timeout: Math.min(timeout, 5000) }),
+                ]).catch(() => {});
+                if (new URL(page.url()).origin !== saved.origin || page.url() === entry || await password.count() ||
+                    !await recordedLandingProof(page, login)) continue;
+            }
+            keep = true;
+            return { page, context, record, root, saved };
+        } catch (error) {
+            if (config.signal?.aborted || !browser.isConnected()) throw error;
+            // Missing, expired or unreadable state can still be recovered through the login form.
+        } finally {
+            if (!keep) await context?.close().catch(() => {});
+        }
+    }
+    return null;
 }
 
 export async function runLoad(
@@ -197,72 +283,89 @@ export async function runLoad(
                 trackOnline();
                 await previous.context.close();
             }
-            const cached = await findRecordingAuth(cacheRoot, plan.url, account);
+            const loginEntry = !setup && login && (sequence[0].form?.entryUrl || item.url || plan.url);
+            const cached = loginEntry ? null : await findRecordingAuth(cacheRoot, plan.url, account);
             const managed = login || before?.login ? null : cached || await findRecordingAuth(authRoot, plan.url, account);
+            const businessProbe = !login && !before?.login && !plan.authCheck && managed?.info.loginUrl;
+            const entryToProbe = loginEntry || businessProbe;
+            const probeStarted = performance.now();
+            const reused = entryToProbe && await openSavedLogin(browser, [cacheRoot, authRoot], account, entryToProbe, config);
+            const probeMs = loginEntry ? performance.now() - probeStarted : 0;
             const settings = {
                 ...config,
                 user: account,
                 url: managed?.info.landingUrl || plan.url,
                 authAccount: account,
                 authSessionStorage: true,
+                acceptLoginLanding: !plan.authCheck,
                 authState: managed?.authState,
                 authCheck: plan.authCheck || managed?.info.check || '',
                 recordedLogin: managed?.info,
             };
-            const saved = await loadAuthState(settings);
-            const creds = await loadLoginCredentials(authRoot, plan.url, account);
+            const saved = reused?.saved || (!entryToProbe && await loadAuthState(settings));
+            const creds = reused ? null : await loadLoginCredentials(authRoot, plan.url, account);
             if (
-                !saved &&
+                !reused && !saved &&
                 !creds &&
                 !(plan.passwordEnv?.[account] && process.env[plan.passwordEnv[account]])
             )
                 throw Error('此账号缺少已保存的登录态或凭据');
-            const context = await browser.newContext({
+            const context = reused?.context || await browser.newContext({
                 storageState: saved?.storageState,
                 viewport: { width: 1500, height: 980 },
             });
             try {
+                await context.addInitScript(observePrerequisiteNotices, new URL(plan.url).origin);
                 const session = {
                     account,
                     context,
-                    cacheFile: cached?.authState,
-                    cachedAt: cached?.savedAt,
+                    page: reused?.page,
+                    verified: Boolean(reused),
+                    authStatus: reused ? 'reused' : undefined,
+                    loginProbeMs: probeMs,
+                    cacheFile: reused?.root === cacheRoot ? reused.record.authState : cached?.authState,
+                    cachedAt: reused?.root === cacheRoot ? reused.record.savedAt : cached?.savedAt,
                     settings,
                     diagnostics: new BrowserDiagnostics(context, { checkBusinessResponses: true }),
                 };
                 session.authenticate = async (page, authSettings = settings) => {
-                    await page.goto(managed?.info.landingUrl || creds?.loginUrl || plan.url, {
-                        waitUntil: 'domcontentloaded',
-                    });
-                    const status = await ensureAuthentication(
-                        page,
-                        authSettings,
-                        () => {
-                            const password = process.env[plan.passwordEnv?.[account]];
-                            if (!password) throw Error('此账号缺少登录凭据');
-                            return password;
-                        },
-                        undefined,
-                        Boolean(saved),
-                    );
-                    session.authStatus = status;
-                    if (status === 'not-required') throw Error('未能验证该账号已登录');
-                    session.verified = true;
-                    trackOnline();
+                    try {
+                        await page.goto((saved && managed?.info.landingUrl) || creds?.loginUrl || plan.url, {
+                            waitUntil: 'domcontentloaded',
+                        });
+                        const status = await ensureAuthentication(
+                            page,
+                            authSettings,
+                            () => {
+                                const password = process.env[plan.passwordEnv?.[account]];
+                                if (!password) throw Error('此账号缺少登录凭据');
+                                return password;
+                            },
+                            undefined,
+                            Boolean(saved),
+                        );
+                        session.authStatus = status;
+                        if (status === 'not-required') throw Error('未能验证该账号已登录');
+                        session.verified = true;
+                        trackOnline();
+                    } catch (error) {
+                        error.authEvidence = await failureEvidence(page, path.join(out, 'samples', 'authentication', randomUUID()), out, 'login-failure.png');
+                        throw error;
+                    }
                 };
                 if (plan.wholeWorkbook && !login && !before?.login) {
-                    session.page = await context.newPage();
+                    session.page ??= await context.newPage();
                     const restore = await restoreSessionStorage(session.page, saved, settings);
                     try {
-                        await session.authenticate(session.page);
+                        if (!reused) await session.authenticate(session.page);
                     } finally {
                         await restore?.dispose();
                     }
                 } else if (!login && !before?.login) {
-                    const page = await context.newPage();
+                    const page = session.page ?? await context.newPage();
                     try {
                         await restoreSessionStorage(page, saved, settings);
-                        await session.authenticate(page);
+                        if (!reused) await session.authenticate(page);
                         const origin = new URL(plan.url).origin;
                         const sessionStorage = await page.evaluate((expected) => {
                             if (location.origin !== expected) throw Error('登录后站点不匹配');
@@ -275,11 +378,11 @@ export async function runLoad(
                         await restoreSessionStorage(context, { origin, sessionStorage }, settings);
                     } finally {
                         await page.close();
+                        session.page = undefined;
                     }
                 }
                 if (setup || login || plan.wholeWorkbook) {
                     session.page ??= await context.newPage();
-                    await session.page.addInitScript(observePrerequisiteNotices, new URL(plan.url).origin);
                     session.password = () => {
                         const password = creds?.password || process.env[plan.passwordEnv?.[account]];
                         if (!password) throw Error('此账号缺少登录凭据');
@@ -305,6 +408,7 @@ export async function runLoad(
             if (new URL(entry, settings.url).origin !== new URL(settings.url).origin)
                 throw Error('前置用例不属于当前站点');
             await page.goto(entry, { waitUntil: 'domcontentloaded' });
+            const ownedLogin = selected.form && { ...selected.form, account: session.account, bindEntryRoute: true, followEntryRedirect: true };
             const prepared = await executeCase(page, selected, session, model, {
                 ...settings,
                 url: entry,
@@ -312,13 +416,15 @@ export async function runLoad(
                 runId: randomUUID(),
                 headless: true,
                 ...(selected.form && {
-                    ownedLogin: { ...selected.form, account: session.account, bindEntryRoute: true },
+                    ownedLogin,
                     loadLoginPassword: session.password,
+                    explicitAuthCheck: plan.authCheck,
                 }),
             }, true);
             if (prepared.status !== '通过') throw Error(prepared.reason || prepared.status);
             if (selected.login) {
-                await page.locator('input[type=password]:visible').first().waitFor({
+                session.loginFormUrl = ownedLogin?.formUrl;
+                if (!selected.form) await page.locator('input[type=password]:visible').first().waitFor({
                     state: 'hidden', timeout: settings.pageTimeout,
                 });
                 session.verified = true;
@@ -335,7 +441,7 @@ export async function runLoad(
                         try {
                             await connect(account, lane);
                         } catch (error) {
-                            failures.set(account, safeText(error.message));
+                            failures.set(account, { ok: false, businessStarted: false, reason: safeText(error.message), ...error.authEvidence });
                         }
                     }),
                 );
@@ -345,13 +451,13 @@ export async function runLoad(
                 plan,
                 phase,
                 async (account, round, lane) => {
-                    if (failures.has(account)) throw Error(failures.get(account));
+                    if (failures.has(account)) return failures.get(account);
                     if (setupFailures.has(account)) throw Error(setupFailures.get(account));
                     let session;
                     try {
                         session = await connect(account, lane);
                     } catch (error) {
-                        if (!setup) throw error;
+                        if (!setup) return { ok: false, businessStarted: false, reason: safeText(error.message), ...error.authEvidence };
                         const reason = '前置用例准备失败：' + safeText(error.message);
                         if (setup.frequency !== 'round') setupFailures.set(account, reason);
                         throw Error(reason);
@@ -404,18 +510,26 @@ export async function runLoad(
                                 throw Error('业务用例不属于当前站点');
                             if (selected.login) {
                                 const started = performance.now();
+                                let loginDuration;
                                 try {
-                                    await prepareAccount(selected, { ...config, assertTimeout: config.pageTimeout }, directory, session);
-                                    const loginUrl = selected.form?.entryUrl || session.settings.recordedLogin?.loginUrl || entry;
-                                    if (!await rememberRecordingAuth(cacheRoot, session.context, page, { url: loginUrl, account }, plan.authCheck))
+                                    const alreadyLoggedIn = session.verified;
+                                    if (!alreadyLoggedIn)
+                                        await prepareAccount(selected, { ...config, assertTimeout: config.pageTimeout }, directory, session);
+                                    loginDuration = session.loginProbeMs + performance.now() - started;
+                                    const loginUrl = session.loginFormUrl || selected.form?.entryUrl || session.settings.recordedLogin?.loginUrl || entry;
+                                    const saved = await persistLoadLogin(cacheRoot, session.context, page,
+                                        { url: loginUrl, account, confirmedSubmit: Boolean(selected.form) }, config, plan.authCheck, alreadyLoggedIn);
+                                    if (saved) {
+                                        const cached = await findRecordingAuth(cacheRoot, plan.url, account);
+                                        session.cacheFile = cached.authState;
+                                        session.cachedAt = cached.savedAt;
+                                    } else if (!alreadyLoggedIn && !selected.form) {
                                         throw Error('登录完成，但未能验证可保存的账号会话');
-                                    const cached = await findRecordingAuth(cacheRoot, plan.url, account);
-                                    session.cacheFile = cached.authState;
-                                    session.cachedAt = cached.savedAt;
-                                    round.authentication = '已登录并保存';
+                                    }
+                                    round.authentication = alreadyLoggedIn ? '已复用账号会话' : saved ? '已登录并保存' : '已登录，会话未保存';
                                     sample.ok = true;
                                 } finally {
-                                    await timing.record(1, '登录', performance.now() - started, sample.ok);
+                                    await timing.record(1, '登录', loginDuration ?? (session.loginProbeMs + performance.now() - started), sample.ok);
                                 }
                             } else {
                                 const target = setup || plan.wholeWorkbook ? entry : plan.url;

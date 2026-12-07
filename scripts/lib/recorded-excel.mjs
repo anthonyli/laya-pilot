@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { parse } from 'acorn';
 import { cmd, resolveSkillSettings, skillRoot } from '../common.mjs';
-import { lines } from './language.mjs';
+import { lines, loginExpectation } from './language.mjs';
+import { recordedLoginCase } from './login-form.mjs';
 import { recordedFormTitle, recordedScenarios, recordingReadiness } from './recording-cases.mjs';
 import { HEALTH_EXPECTATIONS } from './diagnostics.mjs';
 
@@ -294,7 +295,9 @@ export async function writeRecordedCases(cases, output, python, pages = [], form
             code === 0 ? resolve() : reject(Error(`Excel 导出失败：${details}`)),
         );
         child.stdin.on('error', reject);
-        child.stdin.end(JSON.stringify({ cases, pages, formCandidates }));
+        const rows = cases.map(row => recordedLoginCase(row, row.url || pages[0])
+            ? { ...row, expected: loginExpectation } : row);
+        child.stdin.end(JSON.stringify({ cases: rows, pages, formCandidates }));
     });
 }
 
