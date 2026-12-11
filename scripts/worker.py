@@ -209,6 +209,8 @@ def _read_sheets(wb, cases, warnings, merges):
             warnings.append(f'{sheet.title}:前15行找不到步骤与预期结果表头，未读取')
     for case in cases:
         case.pop('_supplied_identity', None)
+        if '_FalconCaseId' in wb.defined_names:
+            case['falconExport'] = True
         if case['sheet'] == '测试用例' and case['id'] in click_steps:
             case['clickSteps'] = list(click_steps[case['id']].values())
     return {'cases': cases, 'warnings': warnings, 'recordedPages': recorded_pages}

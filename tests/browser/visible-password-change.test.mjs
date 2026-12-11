@@ -14,7 +14,7 @@ import { saveLoginCredentials } from '../../scripts/lib/credentials.mjs';
 import { recordedLoginCase } from '../../scripts/lib/login-form.mjs';
 import { Engine } from '../../scripts/lib/engine.mjs';
 import { setReplayPasswordSource } from '../../scripts/lib/interactive-replay.mjs';
-import { recordedPasswordStep } from '../../scripts/lib/recording-cases.mjs';
+import { recordedPasswordStep, restoreRecordedCase } from '../../scripts/lib/recording-cases.mjs';
 
 function recorded(url, roles, button) {
     const fields = roles.map((purpose, i) => ({
@@ -528,6 +528,44 @@ test('standalone login keeps inputs on the login form and submits only once', as
     assert.notEqual(rejected.status, '通过');
     assert.equal(await wrongPage.locator('input').inputValue(), '');
     assert.equal(requests.length, 4);
+});
+
+test('original and exported logins follow the current landing page without the recorded callback', async t => {
+    const { browser, pages, origin, run } = await setup(t);
+    const source = 'https://source.invalid/login?callbackUrl=https://source.invalid/old-landing';
+    const entry = origin + '/signin';
+    const original = {
+        falconExport: true, id: 'REC-001', key: '测试用例:2', title: '登录', url: source,
+        data: JSON.stringify({ recordedEntry: { url: source } }),
+        steps: '打开网址 ' + source + '\n在「Account」输入框中输入「member」\n使用本项目为该登录账号保存的密码\n点击「Login」按钮',
+        expected: '点击登录后离开登录页 URL',
+    };
+    const row = restoreRecordedCase(original, entry);
+    assert.equal(row.url, entry);
+    assert.equal(JSON.parse(row.data).recordedEntry.url, entry);
+    assert.ok(!row.steps.includes(source));
+    assert.equal(restoreRecordedCase({ ...original, falconExport: false }, entry).url, source);
+    const localEntry = origin + '/signin?tenant=demo';
+    const localSource = localEntry + '&callbackUrl=' + encodeURIComponent(origin + '/old-landing');
+    const local = restoreRecordedCase({
+        ...original, falconExport: false, url: localSource,
+        data: JSON.stringify({ recordedEntry: { url: localSource } }),
+        steps: original.steps.replace(source, localSource),
+    }, entry);
+    assert.equal(local.url, localEntry);
+    assert.equal(JSON.parse(local.data).recordedEntry.url, localEntry);
+    assert.ok(!local.steps.includes('callbackUrl'));
+    for (const [scenario, landing] of [[row, '/dashboard'], [local, '/inbox']]) {
+        pages.set(new URL(scenario.url).pathname + new URL(scenario.url).search, '<form><input placeholder="Account"><input type="password"><button>Login</button></form>' +
+            '<script>document.querySelector("form").onsubmit=e=>{e.preventDefault();history.pushState({},"",' +
+            JSON.stringify(landing) + ');document.body.innerHTML="<main>Welcome</main>"}</script>');
+        const page = await browser.newPage();
+        const result = await run(page, scenario, { ownedLogin: recordedLoginCase(scenario, entry),
+            loadLoginPassword: () => 'fixture-only', headless: true });
+        assert.equal(result.status, '通过', result.reason);
+        assert.equal(page.url(), origin + landing);
+        await page.close();
+    }
 });
 
 test('account login follows the visible business page and reports blocking login screens', async t => {

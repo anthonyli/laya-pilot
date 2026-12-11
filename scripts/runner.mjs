@@ -1,3 +1,4 @@
+import { routeMapper } from './lib/recorded-routes.mjs';
 import { applyReplayInputs } from './lib/recorded-replay-inputs.mjs';
 import { installClickTasks, trackClickRequests } from './lib/click-requests.mjs';
 import { loadUiAdapter, validateUiAdapterSelectors } from './lib/ui-adapters.mjs';
@@ -273,14 +274,23 @@ let laya, browser, activePage;
 async function finishLoginCase(result, page, context, scenario) {
     if (result.status !== '通过' || !result.stepsCompleted) return;
     const login = { url: scenario.entryUrl, account: scenario.account, confirmedSubmit: true };
-    await captureLoginLandingEvidence(page, result, config, page.url());
-    const proof = await recordedLandingProof(page, login, config.explicitAuthCheck);
+    // The redirect can precede rendering the authenticated application shell.
+    // Poll for the existing proof, without submitting the credentials again.
+    const deadline = performance.now() + config.pageTimeout;
+    let proof;
+    while (!page.isClosed()) {
+        proof = await recordedLandingProof(page, login, config.explicitAuthCheck);
+        const remaining = deadline - performance.now();
+        if (proof || remaining <= 0) break;
+        await new Promise(resolve => setTimeout(resolve, Math.min(200, remaining)));
+    }
     config.authenticated = Boolean(proof);
-    if (config.freshSession) return;
     if (!proof) {
-        result.reason = '已离开登录页 URL，本次会话未保存。';
+        result.reason = '已离开登录页，但未能确认业务页面已加载，本次会话未保存。';
         return;
     }
+    await captureLoginLandingEvidence(page, result, config, proof.url);
+    if (config.freshSession) return;
     try {
         const saved = await rememberRecordingAuth(
             authRoot,
@@ -475,9 +485,13 @@ async function main() {
     if (process.env.LAYA_DESKTOP_REPLAY_INPUTS)
         input.cases = applyReplayInputs(input.cases, JSON.parse(process.env.LAYA_DESKTOP_REPLAY_INPUTS));
     input.cases = restoreNavigationDestinations(
-        input.cases.map((c) => restoreRecordedCase(c, config.url)),
+        input.cases.map((c) => restoreRecordedCase(c, config.url, input.recordedPages?.[0])),
         config.url,
     );
+    if (config.url && input.recordedPages) {
+        const map = routeMapper(input.recordedPages[0], config.url);
+        input.recordedPages = input.recordedPages.map(page => map(page));
+    }
     const selected = input.cases.filter(
         (c) =>
             !config.cases.length ||

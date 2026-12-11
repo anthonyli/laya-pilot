@@ -174,6 +174,7 @@ async function recordExcel(url, output, options, channel, storageState) {
             options.python,
             generated.pages,
             generated.formCandidates,
+            generated.url,
         );
     } catch (error) {
         printPanel(

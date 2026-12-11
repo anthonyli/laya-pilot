@@ -20,7 +20,8 @@ function fieldsFor(row, options) {
     }
     if (steps.some(step => describe(step).verb === 'manualPassword')) {
         const entry = row.url || data.recordedEntry?.url || data.recordedScene?.url || steps[0]?.match(/^打开网址 (.+)$/)?.[1];
-        const login = recordedLoginCase(row, entry);
+        // Field discovery also runs without a selected project. Its base is used only for parsing.
+        const login = recordedLoginCase(row, entry?.startsWith('/') ? 'https://recording.invalid' : entry);
         if (!login) return [];
         const index = steps.findIndex(step => describe(step).verb === 'fill');
         return [{ index, label: login.accountField, kind: 'account', mode: 'recorded', hint: login.account, step: steps[index] }];

@@ -1,3 +1,4 @@
+import { routeMapper } from './recorded-routes.mjs';
 import path from 'node:path';
 import { Engine } from './engine.mjs';
 import { Workflow, readReplayFile, workbookCommand } from './workflow.mjs';
@@ -23,10 +24,11 @@ export async function readCases(plan, config, model) {
         cases = input.cases;
     } else {
         const input = await model.request({ action: 'read_excel', path: file });
-        recordedPages = input.recordedPages;
+        const map = routeMapper(input.recordedPages?.[0], plan.url);
+        recordedPages = input.recordedPages?.map(page => map(page));
         cases = restoreNavigationDestinations(
             applyReplayInputs(input.cases, plan.replayInputs).map((c) =>
-                restoreRecordedCase(c, plan.url),
+                restoreRecordedCase(c, plan.url, input.recordedPages?.[0]),
             ),
             plan.url,
         );

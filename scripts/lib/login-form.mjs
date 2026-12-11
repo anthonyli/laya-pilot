@@ -80,18 +80,19 @@ export function endedAtLogin(action) {
 // Identify the explicit login steps before startup authentication can consume the login page.
 export function recordedLoginCase(row, baseUrl, overrides = {}, selectedCount = 1) {
     if (!row || !URL.canParse(baseUrl)) return null;
-    let steps, entryUrl;
+    let steps, entryUrl, recordedEntry;
     try {
         const data = parseData(row.data);
         // Split recordings use their login scene as setup for the following business rows.
         if (selectedCount > 1 && data.recordedScene?.kind === 'login') return null;
-        entryUrl = row.url || data.recordedEntry?.url || data.recordedScene?.url || baseUrl;
+        recordedEntry = row.url || data.recordedEntry?.url || data.recordedScene?.url || baseUrl;
+        entryUrl = new URL(recordedEntry, baseUrl).href;
         if (new URL(entryUrl).origin !== new URL(baseUrl).origin) return null;
         steps = lines(variables(row.steps, { ...data, ...overrides, ...row.replayInputValues }));
     } catch {
         return null;
     }
-    if (steps[0] === '打开网址 ' + entryUrl) steps.shift();
+    if (steps[0] === '打开网址 ' + recordedEntry) steps.shift();
     if (steps.length !== 3) return null;
     const [account, password, submit] = steps.map(describe);
     if (

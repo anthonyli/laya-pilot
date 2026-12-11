@@ -1,3 +1,4 @@
+import { routeMapper, mapRecordedRow } from './recorded-routes.mjs';
 import { nativeClickBaseline } from './click-requests.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -271,7 +272,7 @@ export function attachRecordedCases(source, generated) {
     return `${source}${manifestMarker}${manifest}\n`;
 }
 
-export async function writeRecordedCases(cases, output, python, pages = [], formCandidates = []) {
+export async function writeRecordedCases(cases, output, python, pages = [], formCandidates = [], recordingSite) {
     if (!Array.isArray(cases) || !cases.length) throw Error('没有可导出的录制用例。');
     const settings = !python && (await resolveSkillSettings([])).settings;
     python ||= settings.python;
@@ -295,9 +296,21 @@ export async function writeRecordedCases(cases, output, python, pages = [], form
             code === 0 ? resolve() : reject(Error(`Excel 导出失败：${details}`)),
         );
         child.stdin.on('error', reject);
-        const rows = cases.map(row => recordedLoginCase(row, row.url || pages[0])
-            ? { ...row, expected: loginExpectation } : row);
-        child.stdin.end(JSON.stringify({ cases: rows, pages, formCandidates }));
+        const map = routeMapper(recordingSite || pages[0] || cases.find(row => row.url)?.url, null);
+        const rows = cases.map(row => {
+            const login = recordedLoginCase(row, row.url || recordingSite || pages[0]);
+            if (!login) return mapRecordedRow(row, map);
+            const entry = new URL(login.entryUrl);
+            entry.searchParams.delete('callbackUrl');
+            const mapLogin = (value, originOnly) =>
+                map(value === login.entryUrl ? entry.href : value, originOnly);
+            return mapRecordedRow({ ...row, expected: loginExpectation }, mapLogin);
+        });
+        child.stdin.end(JSON.stringify({
+            cases: rows,
+            pages: pages.map(page => map(page)),
+            formCandidates: formCandidates.map(item => ({ ...item, page: map(item.page) })),
+        }));
     });
 }
 
@@ -311,10 +324,11 @@ export async function writeRecordingWorkbooks(
     python,
     pages = [],
     formCandidates = [],
+    recordingSite,
 ) {
     const readiness = recordingReadiness(cases);
     if (!readiness.drafts.length || !readiness.ready) {
-        await writeRecordedCases(cases, output, python, pages, formCandidates);
+        await writeRecordedCases(cases, output, python, pages, formCandidates, recordingSite);
         return { readiness, draftPath: readiness.drafts.length ? output : null };
     }
     const draftIds = new Set(readiness.drafts.map((item) => item.id));
@@ -330,6 +344,7 @@ export async function writeRecordingWorkbooks(
             python,
             pages,
             formCandidates,
+            recordingSite,
         );
         await writeRecordedCases(
             cases.filter((c) => !draftIds.has(c.id)),
@@ -337,6 +352,7 @@ export async function writeRecordingWorkbooks(
             python,
             pages,
             formCandidates,
+            recordingSite,
         );
         // Publish with exclusive creation. Both workbooks must exist before the normal path is advertised.
         await fs.copyFile(stagedDraft, draftPath, fs.constants.COPYFILE_EXCL);
@@ -384,6 +400,7 @@ export async function exportRecording(file, output, python) {
                 python,
                 generated.pages,
                 generated.formCandidates,
+                generated.url,
             );
             return scenes;
         }
@@ -395,6 +412,7 @@ export async function exportRecording(file, output, python) {
             python,
             generated.pages,
             generated.formCandidates,
+            generated.url,
         );
         return generated;
     }

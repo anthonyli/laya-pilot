@@ -1,4 +1,5 @@
-import { endedAtLogin } from './login-form.mjs';
+import { routeMapper, mapRecordedRow } from './recorded-routes.mjs';
+import { endedAtLogin, recordedLoginCase } from './login-form.mjs';
 import { describe, isAreaSwitch, lines, recordedReviewPrefix } from './language.mjs';
 import { HEALTH_EXPECTATIONS } from './diagnostics.mjs';
 import { createExpectation, saveConfirmationButton } from './recorded-create.mjs';
@@ -720,8 +721,22 @@ export function variableRecordedTextSteps(c, data, templates, steps, expected) {
     return eligible;
 }
 
-export function restoreRecordedCase(c, site) {
+function replayLoginEntry(recordedUrl, site, exported) {
+    if (!URL.canParse(site) || !URL.canParse(recordedUrl)) return null;
+    const project = new URL(site);
+    if (!['http:', 'https:'].includes(project.protocol)) return null;
+    if (exported) return site;
+    const entry = new URL(recordedUrl);
+    if (entry.origin !== project.origin || !entry.searchParams.has('callbackUrl')) return null;
+    // A local recording owns its login route and any tenant parameters. The
+    // application chooses where to land after this login.
+    entry.searchParams.delete('callbackUrl');
+    return entry.href;
+}
+
+export function restoreRecordedCase(c, site, recordingSite) {
     if (!/^REC-\d+$/.test(c.id)) return c;
+    if (URL.canParse(site)) c = mapRecordedRow(c, routeMapper(recordingSite || (c.falconExport && c.url), site));
     const steps = lines(c.steps);
     const firstUrl = steps[0]?.match(/^打开网址 (.+)$/)?.[1];
     const url =
@@ -735,6 +750,25 @@ export function restoreRecordedCase(c, site) {
         data = JSON.parse(c.data || '{}');
     } catch {
         return result;
+    }
+    // The target project supplies the login entry. A callback captured at the
+    // source site can send a successful login back to that site's business page.
+    const recordedUrl = c.url || data?.recordedEntry?.url || data?.recordedScene?.url || firstUrl;
+    const loginEntry = replayLoginEntry(recordedUrl, site, c.falconExport);
+    if (loginEntry && loginEntry !== recordedUrl &&
+        recordedLoginCase({ ...c, url: recordedUrl }, recordedUrl)) {
+        const updated = { ...data };
+        for (const key of ['recordedEntry', 'recordedScene']) {
+            if (updated[key]?.url) updated[key] = { ...updated[key], url: loginEntry };
+        }
+        return {
+            ...result,
+            url: loginEntry,
+            data: JSON.stringify(updated),
+            ...(firstUrl === recordedUrl && {
+                steps: [`打开网址 ${loginEntry}`, ...steps.slice(1)].join('\n'),
+            }),
+        };
     }
     const reason = data?.录制诊断;
     const create = /(?:^| · )新增$/.test(c.title);

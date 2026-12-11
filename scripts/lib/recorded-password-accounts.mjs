@@ -1,3 +1,4 @@
+import { mapRecordedRow, routeMapper } from './recorded-routes.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { observePasswordReceipt, confirmedPasswordChange } from './password-receipt.mjs';
@@ -12,9 +13,10 @@ import { finalizeRun } from './run-index.mjs';
 
 export function selectedPasswordRecording(workbook, plan) {
     const rows = workbook.cases.filter(row => row.key === plan.case);
-    const item = rows[0];
+    const map = routeMapper(workbook.recordedPages?.[0], plan.url);
+    const item = rows.length === 1 && mapRecordedRow(rows[0], map);
     const scenario = rows.length === 1 && compilePasswordChangeScenario(item, {
-        origin: plan.url, recordedPages: workbook.recordedPages,
+        origin: plan.url, recordedPages: workbook.recordedPages?.map(page => map(page)),
     });
     if (!scenario || passwordScenarioFingerprint(scenario) !== plan.passwordReplay)
         throw Error('录制的改密步骤已变化，请重新选择用例。');
